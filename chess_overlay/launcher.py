@@ -204,6 +204,15 @@ class Launcher(QWidget):
         self.movetime.setValue(self.settings.get("movetime", 300))
         row.addWidget(self.movetime)
         l3.addLayout(row)
+        row_f = QHBoxLayout()
+        row_f.addWidget(QLabel("Fuerza:"))
+        for name, ms, tip in (("Rápido", 300, "0,3 s por jugada"), ("Normal", 1000, "1 s por jugada"),
+                              ("Máximo", 3000, "3 s por jugada: nivel de Stockfish 8 de Lichess")):
+            b = QPushButton(name)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _c=False, ms=ms: (self.movetime.setValue(ms), self._save_settings()))
+            row_f.addWidget(b)
+        l3.addLayout(row_f)
         self.chk_arrow = QCheckBox("Flecha sugerida")
         self.chk_arrow.setChecked(True)
         self.chk_badge = QCheckBox("Clasificación en vivo")
