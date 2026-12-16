@@ -23,7 +23,7 @@ import chess.engine
 import numpy as np
 import torch
 
-from ..engines.uci import find_stockfish
+from ..engines.uci import find_stockfish, popen_uci
 from . import mcts
 from .encoding import encode, masked_policy, move_index
 from .model import load_checkpoint
@@ -122,7 +122,7 @@ def _worker(args):
     ev = TorchEvaluator(model, dev)
     rng = random.Random(seed * 1000 + wid)
     np.random.seed(seed * 1000 + wid)
-    sf = chess.engine.SimpleEngine.popen_uci(find_stockfish())
+    sf = popen_uci(find_stockfish())
     sf.configure({"Threads": 1})
 
     def adjudicate(b: chess.Board) -> float:

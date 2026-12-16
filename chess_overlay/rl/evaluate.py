@@ -20,7 +20,7 @@ from pathlib import Path
 import chess
 import chess.engine
 
-from ..engines.uci import find_stockfish
+from ..engines.uci import find_stockfish, popen_uci
 from ..review.book import _LINES
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,7 +41,7 @@ def _play(args):
     model, sims, level, sf_ms, seed, agent_white = args
     from .agent import RLAgentEngine
     agent = RLAgentEngine(model, max_sims=sims, leaves=8, threads=1)
-    sf = chess.engine.SimpleEngine.popen_uci(find_stockfish())
+    sf = popen_uci(find_stockfish())
     sf.configure({"Threads": 1, "Hash": 16, "UCI_LimitStrength": True, "UCI_Elo": level})
     board = _opening(seed)
     try:

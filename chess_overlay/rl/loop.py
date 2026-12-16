@@ -23,7 +23,8 @@ DATA = ROOT / "rl_data"
 def _run(*args: str) -> None:
     cmd = [sys.executable, "-u", "-m", *args]
     print(">>", " ".join(args), flush=True)
-    subprocess.run(cmd, cwd=ROOT, check=True)
+    subprocess.run(cmd, cwd=ROOT, check=True,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def _last_elo(label: str) -> float | None:

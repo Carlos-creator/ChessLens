@@ -20,7 +20,7 @@ import chess
 import chess.engine
 import numpy as np
 
-from ..engines.uci import find_stockfish
+from ..engines.uci import find_stockfish, popen_uci
 from .encoding import encode, move_index
 
 DATA_DIR = Path(__file__).resolve().parents[2] / "rl_data"
@@ -54,7 +54,7 @@ def _targets(board: chess.Board, infos: list[dict], temp_cp: float = 60.0):
 def worker(args):
     wid, n_positions, nodes, out_dir, seed = args
     rnd = random.Random(seed)
-    eng = chess.engine.SimpleEngine.popen_uci(find_stockfish())
+    eng = popen_uci(find_stockfish())
     eng.configure({"Threads": 1, "Hash": 32})
     X, PI_I, PI_P, V = [], [], [], []
     shard = 0
