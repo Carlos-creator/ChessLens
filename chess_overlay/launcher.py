@@ -413,9 +413,9 @@ class Launcher(QWidget):
         g = self._selected_game()
         if g is None:
             return
-        if g.has_report:
+        if g.has_report and 'id="lista-jugadas"' in g.report_path.read_text(encoding="utf-8", errors="ignore"):
             self._on_report(str(g.report_path))
-            return
+            return  # (los análisis de versiones anteriores se regeneran con el formato nuevo)
         if self.report_thread and self.report_thread.isRunning():
             self.status.setText("Ya se está generando un análisis, espera un momento…")
             return

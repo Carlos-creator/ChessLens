@@ -39,6 +39,46 @@ def _eval_graph(review: GameReview, w: int = 760, h: int = 160) -> str:
             + "".join(dots) + "</svg>")
 
 
+_FIG = {chess.WHITE: dict(zip("KQRBN", "♔♕♖♗♘")), chess.BLACK: dict(zip("KQRBN", "♚♛♜♝♞"))}
+
+
+def _figurine(san: str, color: chess.Color) -> str:
+    """SAN con el ícono de la pieza en vez de la letra (Cxe5 -> ♘xe5), como en Chess.com."""
+    if san and san[0] in "KQRBN":
+        return f'<span class="fig">{_FIG[color][san[0]]}</span>{html.escape(san[1:])}'
+    return html.escape(san)
+
+
+def _move_list(review: GameReview) -> str:
+    """Lista de jugadas en dos columnas (blancas | negras) con el ícono de clasificación,
+    y debajo el resumen de categorías de cada bando."""
+    rows: dict[int, list] = {}
+    for r in review.reviews:
+        rows.setdefault(r.move_number, [None, None])[0 if r.color == chess.WHITE else 1] = r
+    last = review.reviews[-1] if review.reviews else None
+    body = []
+    for num in sorted(rows):
+        cells = []
+        for r in rows[num]:
+            if r is None:
+                cells.append("<td class='mv'></td>")
+                continue
+            cur = " cur" if r is last else ""
+            cells.append(f"<td class='mv{cur}' title='{r.cls.label}'>{_badge(r.cls, 16)} "
+                         f"{_figurine(r.san, r.color)}</td>")
+        body.append(f"<tr><td class='num'>{num}.</td>{''.join(cells)}</tr>")
+
+    def chips(color: chess.Color) -> str:
+        c = review.counts(color)
+        items = [f"<div class='chip'>{_badge(k, 20)} <b>{c[k]}</b><span style='color:{k.color}'>{k.label}</span></div>"
+                 for k in DISPLAY_ORDER if c[k]]
+        return "".join(items) or "<span class='muted'>Sin jugadas</span>"
+
+    return (f"<div class='mlist'><table>{''.join(body)}</table>"
+            f"<div class='sum'><div class='side'>Blancas</div><div class='chips'>{chips(chess.WHITE)}</div>"
+            f"<div class='side'>Negras</div><div class='chips'>{chips(chess.BLACK)}</div></div></div>")
+
+
 def render_html(review: GameReview, title: str = "Análisis de la partida") -> str:
     W, B = chess.WHITE, chess.BLACK
     cw, cb = review.counts(W), review.counts(B)
@@ -82,9 +122,18 @@ table{{border-collapse:collapse;width:100%}} td{{padding:5px 8px;border-bottom:1
 .acc b{{font-size:32px;display:block}} .graph{{width:100%;border-radius:6px}}
 .moment{{display:flex;gap:16px;background:#312e2b;border-radius:8px;padding:12px;margin:12px 0}}
 .moment h3{{margin:0 0 8px}}
+.mlist{{background:#1f2b1f;background:linear-gradient(#22301f,#1b2419);border-radius:8px;padding:8px 0 0}}
+.mlist table td{{border:none;padding:4px 10px}} .mlist tr:nth-child(odd){{background:#ffffff08}}
+.num{{color:#9a9894;width:44px;text-align:right}} .mv{{font-weight:700;font-size:15px;width:45%}}
+.mv .badge{{margin-right:4px}} .cur{{background:#ffffff1f;border-radius:4px}}
+.fig{{font-size:19px;margin-right:2px;font-family:"Segoe UI Symbol",sans-serif}}
+.sum{{border-top:1px solid #ffffff22;margin-top:6px;padding:10px 14px;display:grid;grid-template-columns:70px 1fr;gap:8px;align-items:center}}
+.side{{color:#9a9894;font-size:13px}} .chips{{display:flex;flex-wrap:wrap;gap:6px 18px}}
+.chip{{display:flex;align-items:center;gap:6px}} .chip span{{font-weight:600}}
 </style></head><body>
 <h1>{html.escape(title)}</h1><div class="muted">Generado {datetime.now():%Y-%m-%d %H:%M} · {len(review.reviews)} jugadas</div>
 <h2>Precisión</h2><div class="acc"><div>Blancas<b>{review.accuracy(W):.1f}</b></div><div>Negras<b>{review.accuracy(B):.1f}</b></div></div>
+<h2 id="lista-jugadas">Partida</h2>{_move_list(review)}
 <h2>Gráfica de evaluación</h2>{_eval_graph(review)}
 <h2>Clasificación de jugadas</h2><table><tr><th>Blancas</th><th></th><th>Negras</th></tr>{rows}</table>
 <h2>El profesor dice</h2><ul>{tips}</ul>
