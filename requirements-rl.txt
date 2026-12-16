@@ -1,0 +1,6 @@
+# Solo para entrenar el agente (GPU NVIDIA). Instalar con:
+#   pip install -r requirements-rl.txt --index-url https://download.pytorch.org/whl/cu130 --extra-index-url https://pypi.org/simple
+-r requirements.txt
+torch==2.14.1
+onnx==1.23.2
+onnxscript

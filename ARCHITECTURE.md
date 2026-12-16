@@ -75,6 +75,8 @@ Entrenar desde cero al estilo AlphaZero cuesta millones de partidas. No es viabl
 4. **Afinado por self-play** (la parte de RL): unas miles de partidas generando objetivos de MCTS (como AlphaZero, pero partiendo de la red destilada). Se mide el Elo antes y después contra Stockfish con niveles limitados (`UCI_Elo`) para demostrar que el RL aporta.
 5. **Exportar a ONNX**, servirlo con `onnxruntime` detrás de `Engine` y exponerlo con `uci_server`. Es el mismo .onnx que luego corre en Android.
 
+**Implementado** en `chess_overlay/rl/`: `encoding` (18 planos, política 64×64 orientada al bando que mueve), `model` (ResNet de 8 bloques × 96 filtros con squeeze-excitation, 9,85 M parámetros), `mcts` (PUCT por lotes con pérdida virtual), `datagen` (Stockfish multipv-4 → objetivos de política suaves y valor WDL), `train` (AdamW + OneCycle + precisión mixta), `selfplay` (objetivos = visitas de MCTS, valor = mezcla de resultado y Q), `evaluate` (Elo por máxima verosimilitud contra `UCI_Elo`), `progress` (curva de Elo) y `agent` (motor ONNX para la app).
+
 Así el RL es real y medible (curva de Elo por iteración de self-play), y el overlay nunca depende de él para funcionar, porque Stockfish queda como baseline intercambiable.
 
 ## 5. Hoja de ruta

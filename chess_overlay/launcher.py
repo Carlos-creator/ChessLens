@@ -180,8 +180,22 @@ class Launcher(QWidget):
         row = QHBoxLayout()
         row.addWidget(QLabel("Motor:"))
         self.engine_box = QComboBox()
-        for label, spec in (("Stockfish (auto)", "auto"), ("Minimax (respaldo)", "minimax")):
+        for label, spec in (("Stockfish (auto)", "auto"), ("Agente RL (propio)", "rl"), ("Minimax (respaldo)", "minimax")):
             self.engine_box.addItem(label, spec)
+        try:
+            from .rl.agent import default_model
+            has_rl = default_model() is not None
+        except Exception:  # onnxruntime no instalado
+            has_rl = False
+        if not has_rl:
+            item = self.engine_box.model().item(1)
+            item.setEnabled(False)
+            item.setToolTip("Falta el modelo: copia chesslens_best.onnx en la carpeta models/")
+        idx = self.engine_box.findData(self.settings.get("engine", "auto"))
+        if idx >= 0 and self.engine_box.model().item(idx).isEnabled():
+            self.engine_box.setCurrentIndex(idx)
+        self.engine_box.currentIndexChanged.connect(
+            lambda _i: (self.settings.__setitem__("engine", self.engine_box.currentData()), self._save_settings()))
         row.addWidget(self.engine_box)
         row.addWidget(QLabel("ms/jugada:"))
         self.movetime = QSpinBox()
