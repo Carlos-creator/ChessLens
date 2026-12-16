@@ -19,7 +19,7 @@ from .review.classify import MoveReview, terminal_analysis
 from .review.game_review import GameReview, LiveReviewer, review_game
 from .review.report import save_report
 from . import history
-from .tracker import GameTracker
+from .tracker import GameTracker, TrackUpdate
 from .vision import TemplateClassifier
 
 REPORTS_DIR = Path(__file__).resolve().parents[1] / "reports"
@@ -112,13 +112,15 @@ class Pipeline:
                 self._last_game = before  # guarda la partida anterior para el análisis
                 self.last_game_id = self.game_id
             self.game_id = None
+            if placement != chess.STARTING_BOARD_FEN:
+                upd = self._try_resume(placement, upd)
         if not upd.changed and not self._force:
             return None
         self._force = False
         board, move, new_game = upd.board, upd.move, upd.new_game
         if new_game:
             self.reviewer.reset()
-            self.game_start = board.copy()
+            self.game_start = board.root()
         if not board.is_valid():
             return FrameResult(board, None, None, new_game, {"vision": (t1 - t0) * 1000},
                                status="Posición inválida (¿pieza mal reconocida?)")
@@ -135,6 +137,35 @@ class Pipeline:
         return FrameResult(board, analysis, review, new_game,
                            {"vision": (t1 - t0) * 1000, "engine": (t2 - t1) * 1000, "review": (t3 - t2) * 1000},
                            status=status)
+
+    def _try_resume(self, placement: str, upd: TrackUpdate) -> TrackUpdate:
+        """Al empezar a mirar una partida ya comenzada (o tras reabrir la app), busca entre las
+        partidas guardadas recientes una cuya posición final llegue a la actual en 0 a 2
+        jugadas. Si la encuentra, la continúa en el mismo archivo del historial."""
+        base = self.games_dir or history.GAMES_DIR
+        now = time.time()
+        for g in history.list_games(base)[:8]:
+            try:
+                if g.result != "*" or now - g.pgn_path.stat().st_mtime > 6 * 3600:
+                    continue
+                start, moves = g.load()
+            except Exception:
+                continue
+            b = start.copy()
+            for mv in moves:
+                b.push(mv)
+            probe = GameTracker()
+            probe.board = b
+            path = [] if b.board_fen() == placement else probe._search(placement)
+            if path is None:
+                continue
+            for mv in path:
+                b.push(mv)
+            self.tracker.board, self.tracker.synced, self.tracker._pending = b, True, None
+            self.game_id = g.game_id
+            return TrackUpdate(b.copy(), path[-1] if len(path) == 1 else None, True, True,
+                               f"Partida {g.game_id} reanudada")
+        return upd
 
     def _autosave(self, board: chess.Board) -> None:
         """Guarda la partida en partidas/<id>/partida.pgn en cada jugada."""
@@ -180,3 +211,4 @@ class Pipeline:
         if saved is None:
             return None
         return report_for_saved(self.engine, saved, movetime_ms, progress)
+
