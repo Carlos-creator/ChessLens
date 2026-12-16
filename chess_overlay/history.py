@@ -37,6 +37,7 @@ class SavedGame:
     moves: int
     result: str
     opening_fen: str
+    players: str = ""
 
     @property
     def pgn_path(self) -> Path:
@@ -56,7 +57,8 @@ class SavedGame:
         hora = self.game_id[11:19].replace("-", ":")
         extra = self.game_id[19:]
         rep = "  ✓ análisis" if self.has_report else ""
-        return f"{fecha} {hora}{extra} · {self.moves} jugadas · {self.result}{rep}"
+        who = f" · {self.players}" if self.players else ""
+        return f"{fecha} {hora}{extra}{who} · {self.moves} jugadas · {self.result}{rep}"
 
     def load(self) -> tuple[chess.Board, list[chess.Move]]:
         with self.pgn_path.open(encoding="utf-8") as fh:
@@ -64,7 +66,8 @@ class SavedGame:
         return game.board(), list(game.mainline_moves())
 
 
-def save_game(game_id: str, start: chess.Board, moves: list[chess.Move], base: Path | None = None) -> Path:
+def save_game(game_id: str, start: chess.Board, moves: list[chess.Move], base: Path | None = None,
+              headers: dict | None = None) -> Path:
     folder = (base or GAMES_DIR) / game_id
     folder.mkdir(parents=True, exist_ok=True)
     game = chess.pgn.Game()
@@ -80,6 +83,10 @@ def save_game(game_id: str, start: chess.Board, moves: list[chess.Move], base: P
     game.headers["White"] = "Blancas"
     game.headers["Black"] = "Negras"
     game.headers["Result"] = board.result(claim_draw=True)
+    if headers:  # partida importada: conserva jugadores, evento y resultado (p. ej. abandono)
+        for k, v in headers.items():
+            if k not in ("FEN", "SetUp", "Round") and v and v != "?":
+                game.headers[k] = v
     path = folder / "partida.pgn"
     tmp = path.with_suffix(".tmp")
     tmp.write_text(str(game), encoding="utf-8")
@@ -102,5 +109,7 @@ def list_games(base: Path | None = None) -> list[SavedGame]:
             n = len(list(game.mainline_moves()))
         except Exception:
             continue
-        out.append(SavedGame(folder.name, folder, n, game.headers.get("Result", "*"), game.board().fen()))
+        w, b = game.headers.get("White", ""), game.headers.get("Black", "")
+        players = "" if (w, b) in (("Blancas", "Negras"), ("?", "?"), ("", "")) else f"{w} vs {b}"
+        out.append(SavedGame(folder.name, folder, n, game.headers.get("Result", "*"), game.board().fen(), players))
     return out
