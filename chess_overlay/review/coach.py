@@ -1,5 +1,5 @@
 """El "profesor": explica cada jugada en español, con reglas sobre la evaluación del motor
-y los motivos tácticos. Determinista y sin LLM, así que es reproducible en la defensa.
+y los motivos tácticos. Determinista y sin LLM, así que es reproducible.
 
 (Extensión opcional: pasar estos mismos datos a un LLM para redactar un párrafo más
 natural; la lógica de qué decir ya está aquí.)

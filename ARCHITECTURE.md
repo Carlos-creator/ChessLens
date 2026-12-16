@@ -1,7 +1,5 @@
 # Arquitectura: overlay de ajedrez en tiempo real
 
-Proyecto académico. Demo en vivo entre dos cuentas propias, con permiso.
-
 ## 1. Plataforma: primero PC, después Android
 
 | | PC (Python) primero | Android desde el día 1 |
@@ -62,7 +60,7 @@ Sigue el modelo de **puntos esperados** de Chess.com (Classification V2). La pro
 | Omisión | El rival cometió Error o Error grave, había ventaja decisiva (≥0.75) y quedas por debajo de 0.65 |
 | **Engañosa** | Buena o Imprecisión que es sacrificio, horquilla o amenaza de mate. El rival queda con una sola respuesta buena y la mejor jugada no es del mismo tipo. Retiradas y recapturas simples no cuentan |
 
-El **profesor** (`review/coach.py`) redacta cada comentario con reglas: pérdida de %, mejor jugada y línea, piezas colgando (SEE), mates permitidos, horquillas. Es determinista y reproducible en la defensa. Al final de la partida, `GameReview` calcula la precisión por bando (fórmula de Lichess), el conteo por categoría, los momentos clave con diagrama, la fase más débil y consejos. Genera un HTML autocontenido y un PGN con NAGs (`!!`, `!`, `!?`, `?!`, `?`, `??`).
+El **profesor** (`review/coach.py`) redacta cada comentario con reglas: pérdida de %, mejor jugada y línea, piezas colgando (SEE), mates permitidos, horquillas. Es determinista y reproducible. Al final de la partida, `GameReview` calcula la precisión por bando (fórmula de Lichess), el conteo por categoría, los momentos clave con diagrama, la fase más débil y consejos. Genera un HTML autocontenido y un PGN con NAGs (`!!`, `!`, `!?`, `?!`, `?`, `??`).
 
 ## 4. Agente RL: enfoque realista
 

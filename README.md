@@ -1,4 +1,4 @@
-# Overlay de ajedrez con IA (proyecto académico)
+# ChessLens: overlay de ajedrez con IA
 
 Captura la pantalla, reconoce el tablero de **cualquier plataforma** (Lichess, Chess.com, apps de escritorio o el tablero demo), consulta un motor intercambiable y dibuja encima:
 
@@ -6,7 +6,7 @@ Captura la pantalla, reconoce el tablero de **cualquier plataforma** (Lichess, C
 - la **clasificación en vivo** de la última jugada (Brillante, Genial, Mejor, Excelente, Buena, **Engañosa**, Libro, Forzada, Imprecisión, Error, Omisión, Error grave),
 - el **comentario del profesor** y, al final, un **análisis post-partida** en HTML con un PGN anotado.
 
-El diseño está en [ARCHITECTURE.md](ARCHITECTURE.md). Uso previsto: demo en vivo entre dos cuentas propias, con permiso.
+El diseño está en [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Instalación (Windows, Python 3.12)
 
