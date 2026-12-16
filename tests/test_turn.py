@@ -104,3 +104,30 @@ def test_pipeline_keeps_turn_through_drag_frames():
             assert r is not None and r.board.turn == board.turn and r.review and r.review.san == san
             best = r.analysis.best.move
             assert board.piece_at(best.from_square).color == board.turn  # flecha del bando correcto
+
+
+def test_single_misread_square_does_not_break_game():
+    """Caso real: tras Qxe7 y ...h6, la dama de e7 se leyó como caballo."""
+    import chess
+    from chess_overlay.tracker import GameTracker
+    t = [0.0]
+    tr = GameTracker(clock=lambda: t[0])
+    tr.board = chess.Board("3r1rk1/R2bn1pp/3P1p2/1p4B1/2p5/5B2/1PP1QPPK/1N6 w - - 1 20")
+    tr.synced = True
+    u = tr.update("3r1rk1/R2bQ1pp/3P1p2/1p4B1/2p5/5B2/1PP2PPK/1N6")
+    assert u.move == chess.Move.from_uci("e2e7")
+    # ...h6 llega con la dama de e7 mal leída como caballo
+    u = tr.update("3r1rk1/R2bN1p1/3P1p1p/1p4B1/2p5/5B2/1PP2PPK/1N6")
+    assert u.move == chess.Move.from_uci("h7h6") and not u.new_game
+    assert tr.board.piece_at(chess.E7) == chess.Piece(chess.QUEEN, chess.WHITE)
+    # La mala lectura persiste varios segundos: no es un cambio ni una partida nueva
+    for _ in range(5):
+        t[0] += 1.0
+        u = tr.update("3r1rk1/R2bN1p1/3P1p1p/1p4B1/2p5/5B2/1PP2PPK/1N6")
+        assert not u.changed and not u.new_game
+    # Basura persistente (p. ej. un popup encima): nunca reemplaza la partida por algo imposible
+    for _ in range(5):
+        t[0] += 1.0
+        u = tr.update("8/4kk2/8/8/8/8/8/8")
+        assert not u.new_game
+    assert tr.board.piece_at(chess.E7) == chess.Piece(chess.QUEEN, chess.WHITE)

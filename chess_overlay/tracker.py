@@ -9,6 +9,11 @@ Lecturas que NO se alcanzan con jugadas legales (pieza arrastrándose, animació
 puntitos de jugadas posibles, un frame mal leído) se IGNORAN: el tablero anterior se
 conserva. Solo si la lectura rara se mantiene `resync_seconds` seguidos se acepta como
 posición nueva, y el turno se deduce del resaltado de la última jugada.
+
+Tolerancia a una casilla mal leída: si la lectura coincide con el resultado de una jugada
+legal salvo en UNA casilla (p. ej. una dama leída como caballo por un resaltado o una
+flecha encima), se acepta esa jugada. Y una lectura que difiere del tablero actual en una
+sola casilla se trata como "sin cambios". Nunca se resincroniza a una posición ilegal.
 """
 from __future__ import annotations
 
@@ -16,6 +21,21 @@ import time
 from dataclasses import dataclass
 
 import chess
+
+
+def _cells(placement: str) -> str:
+    """Colocación FEN -> 64 caracteres ('.' = vacía), para comparar casilla a casilla."""
+    out = []
+    for ch in placement:
+        if ch.isdigit():
+            out.append("." * int(ch))
+        elif ch != "/":
+            out.append(ch)
+    return "".join(out)
+
+
+def _dist(a: str, b: str) -> int:
+    return sum(x != y for x, y in zip(a, b))
 
 
 def guess_board(placement: str, turn: chess.Color) -> chess.Board:
@@ -73,24 +93,36 @@ class GameTracker:
         return b.copy()
 
     def _search(self, placement: str) -> list[chess.Move] | None:
-        """Jugadas (1 o 2) que llevan del tablero actual a `placement`."""
+        """Jugadas (1 o 2) que llevan del tablero actual a `placement`. Si no hay coincidencia
+        exacta, acepta la única jugada cuyo resultado difiere en una sola casilla."""
         b = self.board
+        target = _cells(placement)
+        near: list[list[chess.Move]] = []
         for mv in b.legal_moves:
             b.push(mv)
-            hit = b.board_fen() == placement
+            fen = b.board_fen()
             b.pop()
-            if hit:
+            if fen == placement:
                 return [mv]
+            if _dist(_cells(fen), target) == 1:
+                near.append([mv])
+        if len(near) == 1:
+            return near[0]
+        near2: list[list[chess.Move]] = []
         for mv1 in list(b.legal_moves):
             b.push(mv1)
             for mv2 in b.legal_moves:
                 b.push(mv2)
-                hit = b.board_fen() == placement
+                fen = b.board_fen()
                 b.pop()
-                if hit:
+                if fen == placement:
                     b.pop()
                     return [mv1, mv2]
+                if not near and _dist(_cells(fen), target) == 1:
+                    near2.append([mv1, mv2])
             b.pop()
+        if len(near2) == 1:
+            return near2[0]
         return None
 
     def update(self, placement: str, last_mover: chess.Color | None = None) -> TrackUpdate:
@@ -101,6 +133,12 @@ class GameTracker:
             if not self.synced and last_mover is not None and last_mover == self.board.turn:
                 self.board = guess_board(placement, not last_mover)
                 return TrackUpdate(self.board.copy(), None, True, True, "Turno corregido por el resaltado")
+            return TrackUpdate(self.board.copy(), None, False, False)
+
+        # Una sola casilla distinta del tablero actual: lectura ruidosa, no una jugada.
+        if self.board is not None and placement != chess.STARTING_BOARD_FEN \
+                and _dist(_cells(self.board.board_fen()), _cells(placement)) <= 1:
+            self._pending = None
             return TrackUpdate(self.board.copy(), None, False, False)
 
         if placement == chess.STARTING_BOARD_FEN:
@@ -132,7 +170,13 @@ class GameTracker:
             turn = not self.board.turn
         else:
             turn = self.default_turn
-        self.board = guess_board(placement, turn)
+        guess = guess_board(placement, turn)
+        if not guess.is_valid() and guess_board(placement, not turn).is_valid():
+            guess = guess_board(placement, not turn)  # el que no mueve no puede estar en jaque
+        if not guess.is_valid() and self.board is not None:
+            # Nunca cambiar una partida válida por una posición imposible (mala lectura persistente).
+            return TrackUpdate(self.board.copy(), None, False, False, "Lectura dudosa, esperando…")
+        self.board = guess
         self.synced = False
         self._pending = None
         how = "por el resaltado" if last_mover is not None else "supuesto (usa Cambiar turno si está mal)"
