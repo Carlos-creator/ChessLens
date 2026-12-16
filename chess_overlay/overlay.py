@@ -1,0 +1,322 @@
+"""Overlay transparente (PySide6) + hilo de trabajo + panel de control.
+
+- La ventana del overlay es "click-through" (no roba clics al tablero) y siempre encima.
+- En Windows 10 2004+ se excluye de la captura de pantalla (WDA_EXCLUDEFROMCAPTURE), así la
+  flecha que dibujamos no confunde a la visión. OJO: por lo mismo tampoco aparece en OBS/Zoom;
+  para grabar la demo usa `--show-in-capture` (y el antirrebote evita la mayoría de falsos FEN).
+"""
+from __future__ import annotations
+
+import ctypes
+import logging
+import sys
+import time
+
+import chess
+from PySide6.QtCore import QPointF, QRectF, Qt, QThread, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtWidgets import (QApplication, QCheckBox, QLabel, QPushButton, QVBoxLayout, QWidget)
+
+from .calibration import Calibration
+from .capture import ScreenCapture
+from .engines import make_engine
+from .engines.base import expected_points
+from .geometry import BoardGeometry
+from .pipeline import FrameResult, Pipeline
+from .review.coach import fmt_score
+
+WDA_EXCLUDEFROMCAPTURE = 0x11
+log = logging.getLogger("chess_overlay")
+PANEL_H = 104
+BAR_W = 14
+
+
+class Worker(QThread):
+    result = Signal(object)        # FrameResult
+    status = Signal(str)
+    report_ready = Signal(str)
+    report_failed = Signal(str)
+
+    def __init__(self, calib: Calibration, engine_spec: str, movetime_ms: int, interval_ms: int):
+        super().__init__()
+        self.calib = calib
+        self.engine_spec = engine_spec
+        self.movetime_ms = movetime_ms
+        self.interval_ms = interval_ms
+        self.paused = False
+        self._stop = False
+        self._want_report = False
+        self._want_reset = False
+        self._want_flip = False
+        self.auto_report = True
+
+    def _make_report(self, pipe):
+        self.status.emit("Generando análisis post-partida…")
+        try:
+            out = pipe.post_game_report(
+                max(self.movetime_ms * 2, 600),
+                progress=lambda i, n: self.status.emit(f"Analizando jugada {i}/{n}…"))
+        except Exception as exc:  # que un error no mate el hilo
+            log.exception("Error en el análisis post-partida")
+            self.report_failed.emit(f"Error al generar el análisis: {exc}")
+            return
+        if out:
+            self.report_ready.emit(str(out))
+        else:
+            self.report_failed.emit("Todavía no hay jugadas registradas. Juega al menos una jugada "
+                                    "con el overlay iniciado.")
+
+    def request_flip(self):
+        self._want_flip = True
+
+    def stop(self):
+        self._stop = True
+
+    def request_report(self):
+        self._want_report = True
+
+    def request_reset(self):
+        self._want_reset = True
+
+    def run(self):
+        engine = make_engine(self.engine_spec)
+        self.status.emit(f"Motor: {engine.name}")
+        g = self.calib.geometry
+        pipe = Pipeline(self.calib.classifier, g, engine, self.movetime_ms)
+        cap = ScreenCapture()
+        reported = False
+        try:
+            while not self._stop:
+                t = time.perf_counter()
+                if self._want_reset:
+                    self._want_reset = False
+                    pipe.reset()
+                    self.status.emit("Partida reiniciada")
+                if self._want_flip:
+                    self._want_flip = False
+                    pipe.flip_turn()
+                    self.status.emit("Turno cambiado a mano")
+                if self._want_report:
+                    self._want_report = False
+                    self._make_report(pipe)
+                if not self.paused:
+                    img = cap.grab_region(g.x, g.y, g.size, g.size)
+                    try:
+                        res = pipe.step(img)
+                    except Exception as exc:  # que un frame malo no tumbe la demo
+                        log.exception("Error en un frame")
+                        self.status.emit(f"Error: {exc}")
+                        res = None
+                    if res is not None:
+                        log.info("FEN %s | jugada %s %s | partida %s | %s", res.board.fen(),
+                                 res.review.san if res.review else "-",
+                                 res.review.cls.label if res.review else "", pipe.game_id, res.status)
+                        self.result.emit(res)
+                        if res.new_game:
+                            reported = False
+                        # Al terminar la partida (mate, ahogado…) el análisis se genera solo.
+                        if self.auto_report and not reported and res.board.is_game_over() \
+                                and res.board.move_stack:
+                            reported = True
+                            self._make_report(pipe)
+                dt = (time.perf_counter() - t) * 1000
+                self.msleep(max(10, int(self.interval_ms - dt)))
+        finally:
+            log.info("Overlay detenido; partida %s", pipe.game_id or pipe.last_game_id)
+            cap.close()
+            engine.close()
+
+
+class OverlayWindow(QWidget):
+    def __init__(self, geo: BoardGeometry, exclude_from_capture: bool = True):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+                         | Qt.WindowTransparentForInput)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.geo = geo
+        dpr = QGuiApplication.primaryScreen().devicePixelRatio()
+        self.scale = 1.0 / dpr  # píxeles físicos (mss) -> lógicos (Qt)
+        s = geo.size * self.scale
+        self.board_rect = QRectF(BAR_W + 4, 0, s, s)
+        self.setGeometry(int(geo.x * self.scale - BAR_W - 4), int(geo.y * self.scale), int(s + BAR_W + 4),
+                         int(s + PANEL_H))
+        self.exclude = exclude_from_capture
+        self.res: FrameResult | None = None
+        self.status = "Esperando posición…"
+        self.show_arrow = True
+        self.show_badge = True
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if self.exclude and sys.platform == "win32":
+            ok = ctypes.windll.user32.SetWindowDisplayAffinity(int(self.winId()), WDA_EXCLUDEFROMCAPTURE)
+            if not ok:
+                self.status = "Aviso: no se pudo excluir el overlay de la captura"
+
+    def set_result(self, res: FrameResult):
+        self.res = res
+        if res.status:
+            self.status = res.status
+        self.update()
+
+    def set_status(self, text: str):
+        self.status = text
+        self.update()
+
+    # --- dibujo -------------------------------------------------------------------
+    def _center(self, sq: chess.Square) -> QPointF:
+        cx, cy = self.geo.square_center_local(sq)
+        return QPointF(self.board_rect.x() + cx * self.scale, self.board_rect.y() + cy * self.scale)
+
+    def _square_rect(self, sq: chess.Square) -> QRectF:
+        x0, y0, x1, y1 = self.geo.square_rect_local(sq)
+        return QRectF(self.board_rect.x() + x0 * self.scale, self.board_rect.y() + y0 * self.scale,
+                      (x1 - x0) * self.scale, (y1 - y0) * self.scale)
+
+    def _arrow(self, p: QPainter, move: chess.Move, color: QColor):
+        a, b = self._center(move.from_square), self._center(move.to_square)
+        sq = self.board_rect.width() / 8
+        dx, dy = b.x() - a.x(), b.y() - a.y()
+        length = max(1e-6, (dx * dx + dy * dy) ** 0.5)
+        ux, uy = dx / length, dy / length
+        head = sq * 0.42
+        w = sq * 0.16
+        tip = QPointF(b.x() - ux * sq * 0.18, b.y() - uy * sq * 0.18)
+        base = QPointF(tip.x() - ux * head, tip.y() - uy * head)
+        p.setPen(QPen(color, w, Qt.SolidLine, Qt.FlatCap))
+        p.drawLine(a, base)
+        nx, ny = -uy, ux
+        poly = QPolygonF([tip, QPointF(base.x() + nx * head * 0.6, base.y() + ny * head * 0.6),
+                          QPointF(base.x() - nx * head * 0.6, base.y() - ny * head * 0.6)])
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(color))
+        p.drawPolygon(poly)
+
+    def _badge(self, p: QPainter, review):
+        r = self._square_rect(review.move.to_square)
+        d = r.width() * 0.42
+        circle = QRectF(r.right() - d * 0.75, r.top() - d * 0.25, d, d)
+        p.setPen(QPen(QColor(20, 20, 20), 2))
+        p.setBrush(QColor(review.cls.color))
+        p.drawEllipse(circle)
+        p.setPen(QColor("white"))
+        f = QFont("Segoe UI Symbol", max(7, int(d * 0.38)))
+        f.setBold(True)
+        p.setFont(f)
+        p.drawText(circle, Qt.AlignCenter, review.cls.symbol)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        res = self.res
+        # Barra de evaluación a la izquierda.
+        if res and res.analysis:
+            ep = expected_points(res.analysis.best.score, chess.WHITE)
+            h = self.board_rect.height()
+            p.fillRect(QRectF(0, 0, BAR_W, h), QColor(40, 40, 40, 220))
+            white_h = h * ep
+            if self.geo.flipped:
+                p.fillRect(QRectF(0, 0, BAR_W, white_h), QColor(240, 240, 240, 230))
+            else:
+                p.fillRect(QRectF(0, h - white_h, BAR_W, white_h), QColor(240, 240, 240, 230))
+        if res and res.analysis and self.show_arrow and res.analysis.best.move:
+            if not res.board.is_game_over():
+                self._arrow(p, res.analysis.best.move, QColor(34, 162, 71, 170))
+        last = self.last_review()
+        if last and self.show_badge:
+            self._badge(p, last)
+        # Panel de texto bajo el tablero.
+        panel = QRectF(self.board_rect.x(), self.board_rect.bottom() + 4, self.board_rect.width(), PANEL_H - 8)
+        path = QPainterPath()
+        path.addRoundedRect(panel, 8, 8)
+        p.fillPath(path, QColor(25, 25, 25, 215))
+        p.setPen(QColor("white"))
+        p.setFont(QFont("Segoe UI", 10))
+        lines = []
+        if res and res.analysis:
+            turn = "Blancas" if res.board.turn else "Negras"
+            best = res.analysis.best
+            best_san = res.board.san(best.move) if best.move in res.board.legal_moves else "-"
+            lines.append(f"Juegan {turn} · Sugerencia: {best_san} ({fmt_score(best.score)})")
+        if last:
+            num = f"{last.move_number}{'.' if last.color else '...'}"
+            lines.append(f"{last.cls.symbol} {num} {last.san} — {last.comment.replace('**', '')}")
+        lines.append(self.status)
+        p.drawText(panel.adjusted(10, 6, -10, -6), Qt.TextWordWrap, "\n".join(lines))
+        p.end()
+
+    def last_review(self):
+        if self.res and self.res.review:
+            self._last = self.res.review
+        if self.res and self.res.new_game:
+            self._last = None
+        return getattr(self, "_last", None)
+
+
+class ControlPanel(QWidget):
+    def __init__(self, worker: Worker, overlay: OverlayWindow):
+        super().__init__(None, Qt.WindowStaysOnTopHint)
+        self.setWindowTitle("Overlay ajedrez")
+        self.worker, self.overlay = worker, overlay
+        lay = QVBoxLayout(self)
+        self.info = QLabel("Iniciando…")
+        self.info.setWordWrap(True)
+        lay.addWidget(self.info)
+        pause = QPushButton("Pausar / reanudar")
+        pause.clicked.connect(self.toggle_pause)
+        lay.addWidget(pause)
+        flip = QPushButton("Cambiar turno")
+        flip.clicked.connect(worker.request_flip)
+        lay.addWidget(flip)
+        reset = QPushButton("Nueva partida")
+        reset.clicked.connect(worker.request_reset)
+        lay.addWidget(reset)
+        report = QPushButton("Análisis post-partida (profesor)")
+        report.clicked.connect(worker.request_report)
+        lay.addWidget(report)
+        arrow = QCheckBox("Mostrar flecha sugerida")
+        arrow.setChecked(True)
+        arrow.toggled.connect(lambda v: (setattr(overlay, "show_arrow", v), overlay.update()))
+        lay.addWidget(arrow)
+        badge = QCheckBox("Mostrar clasificación en vivo")
+        badge.setChecked(True)
+        badge.toggled.connect(lambda v: (setattr(overlay, "show_badge", v), overlay.update()))
+        lay.addWidget(badge)
+        quit_btn = QPushButton("Salir")
+        quit_btn.clicked.connect(QApplication.quit)
+        lay.addWidget(quit_btn)
+        self.resize(280, 260)
+
+    def toggle_pause(self):
+        self.worker.paused = not self.worker.paused
+        self.overlay.set_status("En pausa" if self.worker.paused else "Analizando…")
+
+    def on_result(self, res: FrameResult):
+        t = res.timings_ms
+        self.info.setText(f"FEN: {res.board.fen()}\nVisión {t.get('vision', 0):.0f} ms · "
+                          f"Motor {t.get('engine', 0):.0f} ms")
+
+    def on_report(self, path: str):
+        import webbrowser
+        self.overlay.set_status(f"Reporte listo: {path}")
+        webbrowser.open(f"file:///{path}")
+
+
+def run_app(engine_spec: str = "auto", movetime_ms: int = 300, interval_ms: int = 150,
+            exclude_from_capture: bool = True) -> int:
+    app = QApplication.instance() or QApplication(sys.argv)
+    calib = Calibration.load()
+    overlay = OverlayWindow(calib.geometry, exclude_from_capture)
+    worker = Worker(calib, engine_spec, movetime_ms, interval_ms)
+    panel = ControlPanel(worker, overlay)
+    worker.result.connect(overlay.set_result)
+    worker.result.connect(panel.on_result)
+    worker.status.connect(overlay.set_status)
+    worker.report_ready.connect(panel.on_report)
+    overlay.show()
+    panel.show()
+    worker.start()
+    code = app.exec()
+    worker.stop()
+    worker.wait(5000)
+    return code

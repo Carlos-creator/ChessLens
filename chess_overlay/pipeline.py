@@ -1,0 +1,169 @@
+"""Núcleo del pipeline, sin interfaz gráfica (testeable):
+
+    imagen del tablero -> clasificador -> colocación (FEN) -> tracker (turno + jugada)
+    -> motor (multipv 2) -> revisor en vivo (clasificación + comentario)
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import chess
+import chess.pgn
+import numpy as np
+
+from .engines.base import Analysis, Engine
+from .geometry import BoardGeometry
+from .review.classify import MoveReview, terminal_analysis
+from .review.game_review import GameReview, LiveReviewer, review_game
+from .review.report import save_report
+from . import history
+from .tracker import GameTracker
+from .vision import TemplateClassifier
+
+REPORTS_DIR = Path(__file__).resolve().parents[1] / "reports"
+
+
+def report_from_moves(engine: Engine, start: chess.Board, moves: list[chess.Move], movetime_ms: int = 800,
+                      progress=None, out_dir: Path | None = None, stem: str | None = None
+                      ) -> tuple[Path, Path] | None:
+    if not moves:
+        return None
+    review: GameReview = review_game(engine, moves, start, movetime_ms, None, progress)
+    review.headers = {"Event": "Overlay chess", "White": "Blancas", "Black": "Negras"}
+    return save_report(review, out_dir or REPORTS_DIR, stem)
+
+
+def report_for_saved(engine: Engine, game: history.SavedGame, movetime_ms: int = 800,
+                     progress=None) -> Path | None:
+    start, moves = game.load()
+    out = report_from_moves(engine, start, moves, movetime_ms, progress, game.folder, "analisis")
+    return out[0] if out else None
+
+
+@dataclass
+class FrameResult:
+    board: chess.Board
+    analysis: Analysis | None
+    review: MoveReview | None
+    new_game: bool
+    timings_ms: dict = field(default_factory=dict)
+    status: str = ""
+
+
+class Pipeline:
+    def __init__(self, classifier: TemplateClassifier, geometry: BoardGeometry, engine: Engine,
+                 movetime_ms: int = 300, stable_frames: int = 2):
+        self.classifier = classifier
+        self.geometry = geometry
+        self.engine = engine
+        self.movetime_ms = movetime_ms
+        self.stable_frames = stable_frames
+        self.tracker = GameTracker()
+        self.reviewer = LiveReviewer()
+        self._candidate: str | None = None
+        self._candidate_count = 0
+        self._force = False
+        self._last_game: tuple[chess.Board, list[chess.Move]] | None = None
+        self.game_id: str | None = None          # id de la partida actual (fecha y hora)
+        self.last_game_id: str | None = None
+        self.games_dir: Path | None = None       # None = history.GAMES_DIR
+        self.game_start: chess.Board | None = None
+
+    def reset(self) -> None:
+        self.tracker.reset()
+        self.reviewer.reset()
+        self._force = False
+        self.game_start = None
+
+    def step(self, board_img: np.ndarray) -> FrameResult | None:
+        """Procesa una captura del tablero. Devuelve None si no hay nada nuevo."""
+        t0 = time.perf_counter()
+        cls = self.classifier.classify(board_img, self.geometry.flipped)
+        placement = cls.placement_fen()
+        t1 = time.perf_counter()
+
+        # Antirrebote: la misma colocación en N capturas seguidas (evita frames de animación).
+        if placement == self._candidate:
+            self._candidate_count += 1
+        else:
+            self._candidate, self._candidate_count = placement, 1
+        if self._candidate_count < self.stable_frames and not self._force:
+            return None
+
+        before = self._current_game()
+        upd = self.tracker.update(placement, cls.last_mover())
+        if upd.new_game:
+            if before:
+                self._last_game = before  # guarda la partida anterior para el análisis
+                self.last_game_id = self.game_id
+            self.game_id = None
+        if not upd.changed and not self._force:
+            return None
+        self._force = False
+        board, move, new_game = upd.board, upd.move, upd.new_game
+        if new_game:
+            self.reviewer.reset()
+            self.game_start = board.copy()
+        if not board.is_valid():
+            return FrameResult(board, None, None, new_game, {"vision": (t1 - t0) * 1000},
+                               status="Posición inválida (¿pieza mal reconocida?)")
+        status = upd.status
+        self._autosave(board)
+
+        if board.is_game_over(claim_draw=True):
+            analysis = terminal_analysis(board)
+        else:
+            analysis = self.engine.analyse(board, self.movetime_ms, multipv=2)
+        t2 = time.perf_counter()
+        review = self.reviewer.on_position(board, analysis, move)
+        t3 = time.perf_counter()
+        return FrameResult(board, analysis, review, new_game,
+                           {"vision": (t1 - t0) * 1000, "engine": (t2 - t1) * 1000, "review": (t3 - t2) * 1000},
+                           status=status)
+
+    def _autosave(self, board: chess.Board) -> None:
+        """Guarda la partida en partidas/<id>/partida.pgn en cada jugada."""
+        if not board.move_stack:
+            return
+        base = self.games_dir or history.GAMES_DIR
+        if self.game_id is None:
+            self.game_id = history.new_game_id(base=base)
+        history.save_game(self.game_id, board.root(), list(board.move_stack), base)
+
+    def flip_turn(self) -> None:
+        """Corrección manual del turno; el próximo frame se vuelve a analizar."""
+        if self.tracker.flip_turn() is not None:
+            self.reviewer.reset()
+            # La historia se pierde: lo que siga se guarda como otra partida (no pisa la anterior).
+            if self.game_id:
+                self.last_game_id = self.game_id
+            self.game_id = None
+            self._force = True
+
+    # --- post-partida --------------------------------------------------------------
+    def _current_game(self) -> tuple[chess.Board, list[chess.Move]] | None:
+        board = self.tracker.board
+        if board is None or not board.move_stack:
+            return None
+        # root() = posición inicial, o la posición desde la que se retomó si se perdió el hilo.
+        return board.root(), list(board.move_stack)
+
+    def game_moves(self) -> tuple[chess.Board, list[chess.Move]]:
+        """Partida actual; si está vacía (p. ej. ya empezó otra), la última terminada."""
+        cur = self._current_game()
+        if cur:
+            return cur
+        return self._last_game or (chess.Board(), [])
+
+    def post_game_report(self, movetime_ms: int = 800, progress=None) -> Path | None:
+        """Análisis de la partida actual (o la última terminada), guardado en su carpeta."""
+        base = self.games_dir or history.GAMES_DIR
+        gid = self.game_id if self._current_game() else self.last_game_id
+        if gid is None:
+            return None
+        saved = next((g for g in history.list_games(base) if g.game_id == gid), None)
+        if saved is None:
+            return None
+        return report_for_saved(self.engine, saved, movetime_ms, progress)

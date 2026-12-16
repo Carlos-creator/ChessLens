@@ -1,0 +1,438 @@
+"""Ventana principal con botones (sin terminal).
+
+    1. Seleccionar región  -> arrastras un recuadro sobre el tablero en la pantalla
+    2. Calibrar            -> con la posición inicial visible dentro del recuadro
+    3. Iniciar / Detener   -> overlay en vivo (solo mira dentro de la región)
+    4. Análisis post-partida
+
+Se abre con doble clic en "Overlay Ajedrez.bat" o con `python -m chess_overlay gui`.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import pathlib
+import sys
+import webbrowser
+
+import mss
+import numpy as np
+from PySide6.QtCore import QPoint, QRect, Qt, QThread, Signal
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QGroupBox, QHBoxLayout, QLabel,
+                               QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox,
+                               QVBoxLayout, QWidget)
+
+from .calibration import CALIB_DIR, Calibration, calibrate_area
+from .overlay import OverlayWindow, Worker
+from . import history
+from .pipeline import report_for_saved
+
+SETTINGS = CALIB_DIR / "settings.json"
+log = logging.getLogger("chess_overlay")
+
+
+def _monitors() -> list[dict]:
+    with mss.mss() as s:
+        return s.monitors[1:]
+
+
+def _screen_for(mon: dict):
+    """QScreen que corresponde a un monitor de mss (coordenadas físicas)."""
+    for scr in QGuiApplication.screens():
+        g, dpr = scr.geometry(), scr.devicePixelRatio()
+        if round(g.x() * dpr) == mon["left"] and round(g.y() * dpr) == mon["top"]:
+            return scr
+    return QGuiApplication.primaryScreen()
+
+
+class RegionSelector(QWidget):
+    """Captura congelada del monitor a pantalla completa; arrastra para elegir el área."""
+
+    selected = Signal(int, int, int, int)  # x, y, w, h en píxeles físicos absolutos
+
+    def __init__(self, mon: dict):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.mon = mon
+        with mss.mss() as s:
+            shot = np.asarray(s.grab(mon))[:, :, :3].copy()
+        h, w = shot.shape[:2]
+        rgb = np.ascontiguousarray(shot[:, :, ::-1])
+        self.pix = QPixmap.fromImage(QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888).copy())
+        scr = _screen_for(mon)
+        self.dpr = scr.devicePixelRatio()
+        self.setGeometry(scr.geometry())
+        self.setCursor(Qt.CrossCursor)
+        self.origin: QPoint | None = None
+        self.current: QPoint | None = None
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.drawPixmap(self.rect(), self.pix)
+        p.fillRect(self.rect(), QColor(0, 0, 0, 110))
+        if self.origin and self.current:
+            r = QRect(self.origin, self.current).normalized()
+            src = QRect(int(r.x() * self.dpr), int(r.y() * self.dpr), int(r.width() * self.dpr),
+                        int(r.height() * self.dpr))
+            p.drawPixmap(r, self.pix, src)  # zona elegida sin oscurecer
+            p.setPen(QPen(QColor(34, 162, 71), 3))
+            p.drawRect(r)
+        p.setPen(QColor("white"))
+        p.setFont(QFont("Segoe UI", 16, QFont.Bold))
+        p.drawText(self.rect().adjusted(0, 30, 0, 0), Qt.AlignHCenter | Qt.AlignTop,
+                   "Arrastra un recuadro alrededor del tablero  ·  Esc para cancelar")
+
+    def mousePressEvent(self, e):
+        self.origin = self.current = e.position().toPoint()
+        self.update()
+
+    def mouseMoveEvent(self, e):
+        if self.origin:
+            self.current = e.position().toPoint()
+            self.update()
+
+    def mouseReleaseEvent(self, e):
+        if not self.origin:
+            return
+        r = QRect(self.origin, e.position().toPoint()).normalized()
+        self.close()
+        if r.width() > 40 and r.height() > 40:
+            self.selected.emit(self.mon["left"] + int(r.x() * self.dpr), self.mon["top"] + int(r.y() * self.dpr),
+                               int(r.width() * self.dpr), int(r.height() * self.dpr))
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.close()
+
+
+class ReportThread(QThread):
+    """Análisis del profesor de una partida guardada (sin necesidad del overlay)."""
+    done = Signal(str)
+    failed = Signal(str)
+    progress = Signal(str)
+
+    def __init__(self, game: history.SavedGame, engine_spec: str, movetime_ms: int):
+        super().__init__()
+        self.game, self.engine_spec, self.movetime_ms = game, engine_spec, movetime_ms
+
+    def run(self):
+        from .engines import make_engine
+        try:
+            with make_engine(self.engine_spec) as eng:
+                out = report_for_saved(eng, self.game, max(self.movetime_ms * 2, 600),
+                                       lambda i, n: self.progress.emit(f"Analizando jugada {i}/{n}…"))
+            if out is None:
+                self.failed.emit("Esa partida no tiene jugadas.")
+            else:
+                self.done.emit(str(out))
+        except Exception as exc:
+            log.exception("Error en el análisis de %s", self.game.game_id)
+            self.failed.emit(f"Error al generar el análisis: {exc}")
+
+
+class Launcher(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Overlay de ajedrez")
+        self.settings = self._load_settings()
+        self.worker: Worker | None = None
+        self.overlay: OverlayWindow | None = None
+        self.selector: RegionSelector | None = None
+
+        lay = QVBoxLayout(self)
+        title = QLabel("♞  Overlay de ajedrez con IA")
+        title.setFont(QFont("Segoe UI", 14, QFont.Bold))
+        lay.addWidget(title)
+
+        # Paso 1: región
+        g1 = QGroupBox("1. ¿Dónde está el tablero?")
+        l1 = QVBoxLayout(g1)
+        row = QHBoxLayout()
+        self.monitor_box = QComboBox()
+        for i, m in enumerate(_monitors(), start=1):
+            self.monitor_box.addItem(f"Pantalla {i} ({m['width']}x{m['height']})", i)
+        self.monitor_box.setCurrentIndex(max(0, self.settings.get("monitor", 1) - 1))
+        row.addWidget(self.monitor_box)
+        self.btn_region = QPushButton("Seleccionar región…")
+        self.btn_region.clicked.connect(self.select_region)
+        row.addWidget(self.btn_region)
+        l1.addLayout(row)
+        self.region_lbl = QLabel()
+        l1.addWidget(self.region_lbl)
+        lay.addWidget(g1)
+
+        # Paso 2: calibrar
+        g2 = QGroupBox("2. Calibrar (con la posición inicial a la vista)")
+        l2 = QVBoxLayout(g2)
+        self.btn_calib = QPushButton("Calibrar")
+        self.btn_calib.clicked.connect(self.calibrate)
+        l2.addWidget(self.btn_calib)
+        self.preview = QLabel("Sin calibrar")
+        self.preview.setAlignment(Qt.AlignCenter)
+        self.preview.setMinimumHeight(180)
+        l2.addWidget(self.preview)
+        lay.addWidget(g2)
+
+        # Paso 3: jugar
+        g3 = QGroupBox("3. Overlay en vivo")
+        l3 = QVBoxLayout(g3)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Motor:"))
+        self.engine_box = QComboBox()
+        for label, spec in (("Stockfish (auto)", "auto"), ("Minimax (respaldo)", "minimax")):
+            self.engine_box.addItem(label, spec)
+        row.addWidget(self.engine_box)
+        row.addWidget(QLabel("ms/jugada:"))
+        self.movetime = QSpinBox()
+        self.movetime.setRange(50, 5000)
+        self.movetime.setSingleStep(50)
+        self.movetime.setValue(self.settings.get("movetime", 300))
+        row.addWidget(self.movetime)
+        l3.addLayout(row)
+        self.chk_arrow = QCheckBox("Flecha sugerida")
+        self.chk_arrow.setChecked(True)
+        self.chk_badge = QCheckBox("Clasificación en vivo")
+        self.chk_badge.setChecked(True)
+        self.chk_record = QCheckBox("Que el overlay salga en grabaciones (OBS/Zoom)")
+        row2 = QHBoxLayout()
+        row2.addWidget(self.chk_arrow)
+        row2.addWidget(self.chk_badge)
+        l3.addLayout(row2)
+        l3.addWidget(self.chk_record)
+        self.chk_arrow.toggled.connect(self._apply_toggles)
+        self.chk_badge.toggled.connect(self._apply_toggles)
+        row3 = QHBoxLayout()
+        self.btn_start = QPushButton("▶ Iniciar")
+        self.btn_start.clicked.connect(self.toggle_run)
+        self.btn_reset = QPushButton("Nueva partida")
+        self.btn_reset.clicked.connect(lambda: self.worker and self.worker.request_reset())
+        self.btn_flip = QPushButton("⇄ Cambiar turno")
+        self.btn_flip.setToolTip("Si la flecha sugiere al bando equivocado, corrige el turno")
+        self.btn_flip.clicked.connect(lambda: self.worker and self.worker.request_flip())
+        row3.addWidget(self.btn_start)
+        row3.addWidget(self.btn_flip)
+        row3.addWidget(self.btn_reset)
+        l3.addLayout(row3)
+        self.btn_report = QPushButton("📋 Análisis post-partida (profesor)")
+        self.btn_report.clicked.connect(self.request_report)
+        l3.addWidget(self.btn_report)
+        lay.addWidget(g3)
+
+        # Historial
+        g4 = QGroupBox("4. Partidas pasadas")
+        l4 = QVBoxLayout(g4)
+        self.games_list = QListWidget()
+        self.games_list.setMinimumHeight(130)
+        self.games_list.itemDoubleClicked.connect(lambda _: self.open_selected())
+        l4.addWidget(self.games_list)
+        row4 = QHBoxLayout()
+        self.btn_view = QPushButton("Ver análisis")
+        self.btn_view.clicked.connect(self.open_selected)
+        self.btn_folder = QPushButton("Abrir carpeta")
+        self.btn_folder.clicked.connect(self.open_selected_folder)
+        btn_reload = QPushButton("↻")
+        btn_reload.setFixedWidth(36)
+        btn_reload.clicked.connect(self.load_history)
+        row4.addWidget(self.btn_view)
+        row4.addWidget(self.btn_folder)
+        row4.addWidget(btn_reload)
+        l4.addLayout(row4)
+        lay.addWidget(g4)
+
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        lay.addWidget(self.status)
+        self.resize(440, 820)
+        self.report_thread: ReportThread | None = None
+        self.load_history()
+        self._refresh()
+        if self._calibrated():
+            self.status.setText("Listo. Pulsa ▶ Iniciar ANTES de empezar la partida.")
+
+    # --- estado ----------------------------------------------------------------------
+    def _load_settings(self) -> dict:
+        try:
+            return json.loads(SETTINGS.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def _save_settings(self):
+        CALIB_DIR.mkdir(parents=True, exist_ok=True)
+        self.settings.update(monitor=self.monitor_box.currentData(), movetime=self.movetime.value())
+        SETTINGS.write_text(json.dumps(self.settings, indent=2))
+
+    def _calibrated(self) -> bool:
+        return (CALIB_DIR / "calib.json").exists() and (CALIB_DIR / "templates.npz").exists()
+
+    def _refresh(self):
+        reg = self.settings.get("region")
+        self.region_lbl.setText(f"Región: x={reg[0]} y={reg[1]} · {reg[2]}x{reg[3]} px" if reg
+                                else "Aún no eliges la región.")
+        running = self.worker is not None
+        self.btn_calib.setEnabled(bool(reg) and not running)
+        self.btn_region.setEnabled(not running)
+        self.btn_start.setEnabled(self._calibrated())
+        self.btn_start.setText("■ Detener" if running else "▶ Iniciar")
+        self.btn_reset.setEnabled(running)
+        self.btn_flip.setEnabled(running)
+        self.btn_report.setEnabled(running)
+        dbg = CALIB_DIR / "debug_grid.png"
+        if self._calibrated() and dbg.exists():
+            self.preview.setPixmap(QPixmap(str(dbg)).scaled(180, 180, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    # --- acciones --------------------------------------------------------------------
+    def select_region(self):
+        mon = _monitors()[self.monitor_box.currentData() - 1]
+        self.hide()
+        QApplication.processEvents()
+        self.selector = RegionSelector(mon)
+        self.selector.selected.connect(self._on_region)
+        self.selector.destroyed.connect(self.show)
+        self.selector.setAttribute(Qt.WA_DeleteOnClose)
+        self.selector.show()
+        self.selector.activateWindow()
+
+    def _on_region(self, x, y, w, h):
+        self.settings["region"] = [x, y, w, h]
+        self._save_settings()
+        self.status.setText("Región guardada. Pon la posición inicial y pulsa Calibrar.")
+        self.show()
+        self._refresh()
+
+    def calibrate(self):
+        x, y, w, h = self.settings["region"]
+        try:
+            calib, _ = calibrate_area(x, y, w, h)
+        except Exception as exc:
+            QMessageBox.warning(self, "Calibración", f"No pude calibrar: {exc}")
+            return
+        g = calib.geometry
+        self.status.setText(f"Calibrado: tablero de {g.size}px, {'negras' if g.flipped else 'blancas'} abajo. "
+                            "Revisa que la cuadrícula roja calce con las casillas.")
+        self._save_settings()
+        self._refresh()
+
+    def toggle_run(self):
+        if self.worker:
+            self.stop()
+            return
+        self._save_settings()
+        calib = Calibration.load()
+        self.overlay = OverlayWindow(calib.geometry, exclude_from_capture=not self.chk_record.isChecked())
+        self.worker = Worker(calib, self.engine_box.currentData(), self.movetime.value(), 150)
+        self.worker.result.connect(self.overlay.set_result)
+        self.worker.result.connect(self._on_result)
+        self.worker.status.connect(self.overlay.set_status)
+        self.worker.status.connect(self.status.setText)
+        self.worker.report_ready.connect(self._on_report)
+        self.worker.report_failed.connect(lambda msg: QMessageBox.information(self, "Análisis post-partida", msg))
+        self._apply_toggles()
+        self.overlay.show()
+        self.worker.start()
+        log.info("Overlay iniciado: motor=%s movetime=%s geo=%s", self.engine_box.currentData(),
+                 self.movetime.value(), calib.geometry)
+        self._refresh()
+
+    def stop(self):
+        if self.worker:
+            self.worker.stop()
+            self.worker.wait(5000)
+            self.worker = None
+        if self.overlay:
+            self.overlay.close()
+            self.overlay = None
+        self.status.setText("Detenido. La partida quedó guardada en el historial (sección 4).")
+        self.load_history()
+        self._refresh()
+
+    def request_report(self):
+        if self.worker:
+            self.worker.request_report()
+
+    # --- historial -------------------------------------------------------------------
+    def load_history(self):
+        self.games_list.clear()
+        for g in history.list_games():
+            item = QListWidgetItem(g.label)
+            item.setData(Qt.UserRole, g)
+            self.games_list.addItem(item)
+        if self.games_list.count():
+            self.games_list.setCurrentRow(0)
+        else:
+            self.games_list.addItem("Todavía no hay partidas guardadas.")
+
+    def _selected_game(self) -> history.SavedGame | None:
+        item = self.games_list.currentItem()
+        return item.data(Qt.UserRole) if item else None
+
+    def open_selected(self):
+        g = self._selected_game()
+        if g is None:
+            return
+        if g.has_report:
+            self._on_report(str(g.report_path))
+            return
+        if self.report_thread and self.report_thread.isRunning():
+            self.status.setText("Ya se está generando un análisis, espera un momento…")
+            return
+        self.status.setText(f"Generando análisis de {g.game_id}…")
+        self.report_thread = ReportThread(g, self.engine_box.currentData(), self.movetime.value())
+        self.report_thread.progress.connect(self.status.setText)
+        self.report_thread.done.connect(self._on_report)
+        self.report_thread.failed.connect(lambda m: QMessageBox.information(self, "Análisis", m))
+        self.report_thread.finished.connect(self.load_history)
+        self.report_thread.start()
+
+    def open_selected_folder(self):
+        g = self._selected_game()
+        if g is not None:
+            os.startfile(str(g.folder))
+
+    def _apply_toggles(self):
+        if self.overlay:
+            self.overlay.show_arrow = self.chk_arrow.isChecked()
+            self.overlay.show_badge = self.chk_badge.isChecked()
+            self.overlay.update()
+
+    def _on_result(self, res):
+        if res.review is not None and res.review.ply <= 2:
+            self.load_history()  # apareció una partida nueva en el historial
+        t = res.timings_ms
+        self.status.setText(f"{res.status or 'Analizando'} · visión {t.get('vision', 0):.0f} ms · "
+                            f"motor {t.get('engine', 0):.0f} ms")
+
+    def _on_report(self, path: str):
+        self.status.setText(f"Análisis listo: {path}")
+        self.load_history()
+        try:
+            os.startfile(path)  # abre con el navegador predeterminado (Windows)
+        except (AttributeError, OSError):
+            webbrowser.open(pathlib.Path(path).as_uri())
+
+    def closeEvent(self, e):
+        self.stop()
+        super().closeEvent(e)
+
+
+def run_launcher() -> int:
+    from PySide6.QtCore import QLockFile
+    from .log import setup_logging
+    setup_logging()
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setFont(QFont("Segoe UI", 10))
+    CALIB_DIR.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(CALIB_DIR / "app.lock"))
+    if not lock.tryLock(200):
+        QMessageBox.information(None, "Overlay de ajedrez",
+                                "La app ya está abierta. Búscala en la barra de tareas.")
+        return 0
+    app._lock = lock  # una sola ventana de la app a la vez
+    log.info("App abierta")
+    w = Launcher()
+    w.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(run_launcher())
