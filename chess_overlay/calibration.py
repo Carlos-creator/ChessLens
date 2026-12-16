@@ -8,6 +8,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+import chess
 import cv2
 import numpy as np
 
@@ -95,11 +96,31 @@ def _relocate(area: np.ndarray, offset: tuple[int, int], region: tuple[int, int,
     crop = area[y:y + size, x:x + size]
     if crop.shape[0] < 64 or crop.shape[1] < 64:
         return None
-    res = old.classifier.classify(crop, old.geometry.flipped)
-    fen = res.placement_fen()
-    if fen == chess.STARTING_BOARD_FEN or fen.count("K") != 1 or fen.count("k") != 1:
+    best = None
+    for flipped in (old.geometry.flipped, not old.geometry.flipped):
+        fen = old.classifier.classify(crop, flipped).placement_fen()
+        if fen == chess.STARTING_BOARD_FEN:
+            return None  # partida nueva (con cualquier color): calibrar de cero detecta la orientación
+        if fen.count("K") == 1 and fen.count("k") == 1:
+            bad = _back_rank_pawns(fen)
+            if best is None or bad < best[0]:
+                best = (bad, flipped)
+    if best is None:
         return None
-    return Calibration(BoardGeometry(region[0], region[1], size, old.geometry.flipped), old.classifier, reused=True)
+    return Calibration(BoardGeometry(region[0], region[1], size, best[1]), old.classifier, reused=True)
+
+
+def _back_rank_pawns(placement: str) -> int:
+    """Señales de un tablero leído al revés: peones en la 1.ª u 8.ª fila (imposible), o los
+    peones blancos por delante de los negros (al revés del sentido en que avanzan)."""
+    b = chess.Board(placement + " w - - 0 1")
+    rows = placement.split("/")
+    bad = sum(rows[i].lower().count("p") for i in (0, 7))
+    wp = [chess.square_rank(s) for s in b.pieces(chess.PAWN, chess.WHITE)]
+    bp = [chess.square_rank(s) for s in b.pieces(chess.PAWN, chess.BLACK)]
+    if len(wp) >= 3 and len(bp) >= 3 and sum(wp) / len(wp) > sum(bp) / len(bp) + 1:
+        bad += 1
+    return bad
 
 
 def calibrate_screen(monitor: int = 1, region: tuple[int, int, int] | None = None) -> tuple[Calibration, Path]:

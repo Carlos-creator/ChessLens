@@ -301,6 +301,8 @@ class ControlPanel(QWidget):
         self.overlay.set_status("En pausa" if self.worker.paused else "Analizando…")
 
     def on_result(self, res: FrameResult):
+        if res.flipped is not None and res.flipped != self.geo.flipped:
+            self.geo = self.geo.with_flipped(res.flipped)  # tablero girado: flechas en la orientación nueva
         t = res.timings_ms
         self.info.setText(f"FEN: {res.board.fen()}\nVisión {t.get('vision', 0):.0f} ms · "
                           f"Motor {t.get('engine', 0):.0f} ms")

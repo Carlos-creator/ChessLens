@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,6 +22,21 @@ from .review.report import save_report
 from . import history
 from .tracker import GameTracker, TrackUpdate, guess_board
 from .vision import TemplateClassifier
+
+log = logging.getLogger("chess_overlay")
+
+
+def _back_rank_pawns(placement: str) -> int:
+    """Señales de un tablero leído al revés: peones en la 1.ª u 8.ª fila (imposible), o los
+    peones blancos por delante de los negros (al revés del sentido en que avanzan)."""
+    b = chess.Board(placement + " w - - 0 1")
+    rows = placement.split("/")
+    bad = sum(rows[i].lower().count("p") for i in (0, 7))
+    wp = [chess.square_rank(s) for s in b.pieces(chess.PAWN, chess.WHITE)]
+    bp = [chess.square_rank(s) for s in b.pieces(chess.PAWN, chess.BLACK)]
+    if len(wp) >= 3 and len(bp) >= 3 and sum(wp) / len(wp) > sum(bp) / len(bp) + 1:
+        bad += 1
+    return bad
 
 REPORTS_DIR = Path(__file__).resolve().parents[1] / "reports"
 
@@ -50,6 +66,7 @@ class FrameResult:
     new_game: bool
     timings_ms: dict = field(default_factory=dict)
     status: str = ""
+    flipped: bool | None = None  # orientación actual (cambia si se detecta el tablero girado)
 
 
 class Pipeline:
@@ -84,6 +101,18 @@ class Pipeline:
         t0 = time.perf_counter()
         cls = self.classifier.classify(board_img, self.geometry.flipped)
         placement = cls.placement_fen()
+        flip_note = ""
+        if _back_rank_pawns(placement):
+            # ¿Tablero girado? (p. ej. calibraste jugando con negras y ahora juegas con blancas)
+            alt = self.classifier.classify(board_img, not self.geometry.flipped)
+            alt_fen = alt.placement_fen()
+            if (not _back_rank_pawns(alt_fen) and alt_fen.count("K") == 1 and alt_fen.count("k") == 1):
+                self.geometry = self.geometry.with_flipped(not self.geometry.flipped)
+                cls, placement = alt, alt_fen
+                self.tracker = GameTracker()
+                self._candidate, self._candidate_count = None, 0
+                flip_note = "Tablero girado detectado: ajusté la orientación."
+                log.info(flip_note)
         t1 = time.perf_counter()
 
         # Sin exactamente un rey por bando no es un tablero: la ventana está tapada, se movió
@@ -128,7 +157,7 @@ class Pipeline:
         if not board.is_valid():
             return FrameResult(board, None, None, new_game, {"vision": (t1 - t0) * 1000},
                                status="Posición inválida (¿pieza mal reconocida?)")
-        status = upd.status
+        status = " ".join(x for x in (flip_note, upd.status) if x)
         self._autosave(board)
 
         if board.is_game_over(claim_draw=True):
@@ -140,7 +169,7 @@ class Pipeline:
         t3 = time.perf_counter()
         return FrameResult(board, analysis, review, new_game,
                            {"vision": (t1 - t0) * 1000, "engine": (t2 - t1) * 1000, "review": (t3 - t2) * 1000},
-                           status=status)
+                           status=status, flipped=self.geometry.flipped)
 
     def join_now(self, turn: chess.Color | None = None) -> None:
         """Botón "Unirme a partida en curso": toma la posición de la pantalla como punto de

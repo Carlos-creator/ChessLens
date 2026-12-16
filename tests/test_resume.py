@@ -49,3 +49,35 @@ def test_join_in_progress_game_with_chosen_turn(tmp_path):
     p.join_now(None)  # detectar solo: el resaltado dice que movieron negras -> turno de blancas
     upd = p._join_here(pos.board_fen(), chess.BLACK)
     assert upd.board.turn == chess.WHITE
+
+def test_flipped_board_is_detected_and_fixed(tmp_path, monkeypatch):
+    """Calibrado jugando con negras y luego una partida con blancas: la lectura sale espejada
+    (peones en la 1.ª fila) y las flechas proponían mover peones hacia atrás."""
+    import numpy as np
+    from chess_overlay.engines.base import Analysis, Line
+    from chess_overlay.geometry import BoardGeometry
+    from chess_overlay.pipeline import Pipeline
+    from chess_overlay.vision.classifier import ClassifiedBoard
+
+    class FakeClassifier:
+        def classify(self, img, flipped):
+            b = chess.Board()
+            if not flipped:  # el tablero real tiene las blancas abajo
+                return _labels(b)
+            return _labels(b.transform(chess.flip_vertical).transform(chess.flip_horizontal))
+
+    def _labels(b):
+        return ClassifiedBoard([(b.piece_at(sq).symbol() if b.piece_at(sq) else ".") for sq in chess.SQUARES], [1.0] * 64)
+
+    class FakeEngine:
+        name = "fake"
+        def analyse(self, board, ms, multipv=1):
+            mv = next(iter(board.legal_moves))
+            return Analysis([Line(mv, chess.engine.PovScore(chess.engine.Cp(0), board.turn), [mv])], 1)
+
+    monkeypatch.setattr("chess_overlay.history.GAMES_DIR", tmp_path, raising=False)
+    p = Pipeline(FakeClassifier(), BoardGeometry(0, 0, 400, flipped=True), FakeEngine(), 100, stable_frames=1)
+    p.games_dir = tmp_path
+    res = p.step(np.zeros((400, 400, 3), np.uint8))
+    assert res is not None and res.flipped is False
+    assert res.board.board_fen() == chess.STARTING_BOARD_FEN
