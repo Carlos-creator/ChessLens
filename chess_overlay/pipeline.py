@@ -19,7 +19,7 @@ from .review.classify import MoveReview, terminal_analysis
 from .review.game_review import GameReview, LiveReviewer, review_game
 from .review.report import save_report
 from . import history
-from .tracker import GameTracker, TrackUpdate
+from .tracker import GameTracker, TrackUpdate, guess_board
 from .vision import TemplateClassifier
 
 REPORTS_DIR = Path(__file__).resolve().parents[1] / "reports"
@@ -71,6 +71,7 @@ class Pipeline:
         self.games_dir: Path | None = None       # None = history.GAMES_DIR
         self.game_start: chess.Board | None = None
         self._last_status_hidden = False
+        self._join: object = None  # pedido de "unirse a partida en curso": 'auto' o un color
 
     def reset(self) -> None:
         self.tracker.reset()
@@ -106,7 +107,10 @@ class Pipeline:
             return None
 
         before = self._current_game()
-        upd = self.tracker.update(placement, cls.last_mover())
+        if self._join is not None:
+            upd = self._join_here(placement, cls.last_mover())
+        else:
+            upd = self.tracker.update(placement, cls.last_mover())
         if upd.new_game:
             if before:
                 self._last_game = before  # guarda la partida anterior para el análisis
@@ -137,6 +141,32 @@ class Pipeline:
         return FrameResult(board, analysis, review, new_game,
                            {"vision": (t1 - t0) * 1000, "engine": (t2 - t1) * 1000, "review": (t3 - t2) * 1000},
                            status=status)
+
+    def join_now(self, turn: chess.Color | None = None) -> None:
+        """Botón "Unirme a partida en curso": toma la posición de la pantalla como punto de
+        partida. `turn` = a quién le toca (None = deducirlo del resaltado de la última jugada)."""
+        self._join = "auto" if turn is None else turn
+        self._candidate, self._candidate_count = None, 0
+
+    def _join_here(self, placement: str, last_mover: chess.Color | None) -> TrackUpdate:
+        join, self._join = self._join, None
+        if self._current_game():
+            self.last_game_id = self.game_id
+        self.game_id = None
+        if join == "auto":
+            resumed = self._try_resume(placement, None)
+            if resumed is not None:
+                return resumed
+            turn = (not last_mover) if last_mover is not None else chess.WHITE
+            how = "por el resaltado" if last_mover is not None else "supuesto (usa Cambiar turno si está mal)"
+        else:
+            turn, how = join, "elegido por ti"
+        b = guess_board(placement, turn)
+        if not b.is_valid() and guess_board(placement, not turn).is_valid() and join == "auto":
+            b = guess_board(placement, not turn)
+        self.tracker.board, self.tracker.synced, self.tracker._pending = b, True, None
+        return TrackUpdate(b.copy(), None, True, True,
+                           f"Unido a la partida en curso; turno de {'blancas' if b.turn else 'negras'} {how}")
 
     def _try_resume(self, placement: str, upd: TrackUpdate) -> TrackUpdate:
         """Al empezar a mirar una partida ya comenzada (o tras reabrir la app), busca entre las

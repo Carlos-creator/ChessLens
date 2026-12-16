@@ -228,6 +228,10 @@ class Launcher(QWidget):
         row3.addWidget(self.btn_flip)
         row3.addWidget(self.btn_reset)
         l3.addLayout(row3)
+        self.btn_join = QPushButton("⏯ Unirme a partida en curso")
+        self.btn_join.setToolTip("Para empezar a ayudar a mitad de partida: lee la posición actual y sigue desde ahí")
+        self.btn_join.clicked.connect(self.join_game)
+        l3.addWidget(self.btn_join)
         self.btn_report = QPushButton("📋 Análisis post-partida (profesor)")
         self.btn_report.clicked.connect(self.request_report)
         l3.addWidget(self.btn_report)
@@ -326,6 +330,25 @@ class Launcher(QWidget):
                             "Revisa que la cuadrícula roja calce con las casillas.")
         self._save_settings()
         self._refresh()
+
+    def join_game(self):
+        import chess
+        box = QMessageBox(self)
+        box.setWindowTitle("Unirme a partida en curso")
+        box.setText("¿A quién le toca mover ahora en el tablero?")
+        b_auto = box.addButton("Detectar solo", QMessageBox.AcceptRole)
+        b_white = box.addButton("Blancas", QMessageBox.AcceptRole)
+        b_black = box.addButton("Negras", QMessageBox.AcceptRole)
+        box.addButton("Cancelar", QMessageBox.RejectRole)
+        box.exec()
+        pick = box.clickedButton()
+        if pick not in (b_auto, b_white, b_black):
+            return
+        turn = None if pick is b_auto else (chess.WHITE if pick is b_white else chess.BLACK)
+        if self.worker is None:
+            self.toggle_run()
+        if self.worker is not None:
+            self.worker.request_join(turn)
 
     def toggle_run(self):
         if self.worker:

@@ -37,3 +37,15 @@ def test_unrelated_position_starts_new_game(tmp_path):
     original = TrackUpdate(other, None, True, True, "nueva")
     assert p._try_resume(other.board_fen(), original) is original
     assert p.game_id is None
+
+def test_join_in_progress_game_with_chosen_turn(tmp_path):
+    p = _pipeline(tmp_path)
+    p.last_game_id = None
+    p._current_game = lambda: None
+    pos = chess.Board("r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3")
+    p.join_now(chess.BLACK)
+    upd = p._join_here(pos.board_fen(), chess.BLACK)
+    assert upd.new_game and upd.board.turn == chess.BLACK and p.tracker.synced
+    p.join_now(None)  # detectar solo: el resaltado dice que movieron negras -> turno de blancas
+    upd = p._join_here(pos.board_fen(), chess.BLACK)
+    assert upd.board.turn == chess.WHITE
