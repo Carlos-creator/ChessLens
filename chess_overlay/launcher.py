@@ -314,7 +314,7 @@ class Launcher(QWidget):
     def _on_region(self, x, y, w, h):
         self.settings["region"] = [x, y, w, h]
         self._save_settings()
-        self.status.setText("Región guardada. Pon la posición inicial y pulsa Calibrar.")
+        self.status.setText("Región guardada. Pulsa Calibrar (la primera vez, con la posición inicial; a mitad de partida solo reubica el tablero).")
         self.show()
         self._refresh()
 
@@ -326,6 +326,12 @@ class Launcher(QWidget):
             QMessageBox.warning(self, "Calibración", f"No pude calibrar: {exc}")
             return
         g = calib.geometry
+        if calib.reused:
+            self.status.setText(f"Tablero reubicado ({g.size}px) usando las piezas ya aprendidas: puedes "
+                                "seguir la partida con ⏯ Unirme a partida en curso.")
+            self._save_settings()
+            self._refresh()
+            return
         self.status.setText(f"Calibrado: tablero de {g.size}px, {'negras' if g.flipped else 'blancas'} abajo. "
                             "Revisa que la cuadrícula roja calce con las casillas.")
         self._save_settings()

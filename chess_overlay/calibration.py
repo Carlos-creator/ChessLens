@@ -22,6 +22,7 @@ CALIB_DIR = Path(__file__).resolve().parents[1] / "calibration"
 class Calibration:
     geometry: BoardGeometry       # coordenadas absolutas de pantalla (píxeles físicos)
     classifier: TemplateClassifier
+    reused: bool = False          # True si solo se reubicó el tablero con las piezas ya aprendidas
 
     def save(self, folder: Path | None = None) -> None:
         folder = folder or CALIB_DIR
@@ -69,11 +70,36 @@ def calibrate_area(x: int, y: int, w: int, h: int) -> tuple[Calibration, Path]:
         area = cap.grab_region(x, y, w, h)
     found = locate_board(area, min_size=min(120, int(min(w, h) * 0.5)))
     region = (x + found[0], y + found[1], found[2]) if found else (x, y, min(w, h))
-    calib, debug = calibrate_from_image(area, (x, y), region)
+    calib = _relocate(area, (x, y), region)
+    if calib is not None:  # partida a medias: reubicar sin volver a aprender las piezas
+        crop = area[region[1] - y:region[1] - y + region[2], region[0] - x:region[0] - x + region[2]]
+        debug = crop.copy()
+    else:
+        calib, debug = calibrate_from_image(area, (x, y), region)
     calib.save()
     debug_path = CALIB_DIR / "debug_grid.png"
     cv2.imwrite(str(debug_path), debug)
     return calib, debug_path
+
+
+def _relocate(area: np.ndarray, offset: tuple[int, int], region: tuple[int, int, int]) -> Calibration | None:
+    """Si ya hay una calibración y el tablero NO está en la posición inicial (p. ej. la ventana
+    se movió a mitad de partida), reutiliza las plantillas aprendidas y solo cambia la ubicación.
+    Calibrar de cero en ese caso aprendería mal las piezas."""
+    import chess
+    try:
+        old = Calibration.load()
+    except Exception:
+        return None
+    x, y, size = region[0] - offset[0], region[1] - offset[1], region[2]
+    crop = area[y:y + size, x:x + size]
+    if crop.shape[0] < 64 or crop.shape[1] < 64:
+        return None
+    res = old.classifier.classify(crop, old.geometry.flipped)
+    fen = res.placement_fen()
+    if fen == chess.STARTING_BOARD_FEN or fen.count("K") != 1 or fen.count("k") != 1:
+        return None
+    return Calibration(BoardGeometry(region[0], region[1], size, old.geometry.flipped), old.classifier, reused=True)
 
 
 def calibrate_screen(monitor: int = 1, region: tuple[int, int, int] | None = None) -> tuple[Calibration, Path]:
