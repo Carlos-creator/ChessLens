@@ -54,7 +54,10 @@ class Node:
 def _terminal_value(board: chess.Board) -> float | None:
     if board.is_checkmate():
         return -1.0  # el que mueve está mateado
-    if board.is_stalemate() or board.is_insufficient_material() or board.can_claim_draw():
+    # Dentro del árbol basta una repetición para valorar como tablas (más barato que
+    # can_claim_draw y evita que la búsqueda dé vueltas).
+    if board.is_stalemate() or board.is_insufficient_material() or board.halfmove_clock >= 100 \
+            or board.is_repetition(2):
         return 0.0
     return None
 
@@ -86,7 +89,8 @@ def run(trees: list[Tree], sims: int, evaluator: Evaluator, c_puct: float = 1.8,
         leaves_per_tree: int = 1, deadline: Callable[[], bool] | None = None) -> None:
     """Corre `sims` simulaciones por árbol, evaluando en lotes."""
     # Expandir raíces si hace falta.
-    pending = [t for t in trees if not t.root.expanded and _terminal_value(t.board) is None]
+    # En la raíz solo cuentan los finales reales (una repetición en la raíz no termina la partida).
+    pending = [t for t in trees if not t.root.expanded and not t.board.is_game_over()]
     if pending:
         pri, vals = evaluator([t.board for t in pending])
         for t, (mv, p), v in zip(pending, pri, vals):

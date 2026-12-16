@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import random
+import sys
 import time
 from pathlib import Path
 
@@ -64,7 +65,7 @@ def play_batch(evaluator, n_games: int, sims: int, rng: random.Random, adjudicat
         for i in active:
             t = trees[i]
             N = t.root.N
-            if N.sum() == 0:
+            if N is None or N.sum() == 0:
                 results[i] = 0.0
                 continue
             # Objetivo de política: visitas normalizadas (las MAX_K más visitadas).
@@ -107,44 +108,80 @@ def play_batch(evaluator, n_games: int, sims: int, rng: random.Random, adjudicat
     return X, PI, PP, V, results
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", required=True)
-    ap.add_argument("--games", type=int, default=512)
-    ap.add_argument("--parallel", type=int, default=256)
-    ap.add_argument("--sims", type=int, default=128)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--seed", type=int, default=0)
-    a = ap.parse_args()
+def _worker(args):
+    """Un proceso de self-play: su propia copia de la red en la GPU y su propio Stockfish
+    para adjudicar. Varios procesos en paralelo ocupan los núcleos de la CPU (el árbol
+    está en Python) mientras la GPU evalúa los lotes de todos."""
+    wid, ckpt, games, parallel, sims, out, seed, q = args
+    torch.set_num_threads(1)
+    if sys.platform == "win32":  # prioridad baja: la app y el resto del PC siguen fluidos
+        import ctypes
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
-    model, _ = load_checkpoint(a.ckpt, dev)
+    model, _ = load_checkpoint(ckpt, dev)
     ev = TorchEvaluator(model, dev)
-    out = Path(a.out)
-    out.mkdir(parents=True, exist_ok=True)
-    rng = random.Random(a.seed)
+    rng = random.Random(seed * 1000 + wid)
+    np.random.seed(seed * 1000 + wid)
     sf = chess.engine.SimpleEngine.popen_uci(find_stockfish())
+    sf.configure({"Threads": 1})
 
     def adjudicate(b: chess.Board) -> float:
         s = sf.analyse(b, chess.engine.Limit(nodes=50_000))["score"].white()
         e = s.wdl(model="lichess").expectation()
         return 1.0 if e > 0.8 else (-1.0 if e < 0.2 else 0.0)
 
-    t0 = time.time()
     played, shard = 0, 0
+    try:
+        while played < games:
+            n = min(parallel, games - played)
+            X, PI, PP, V, res = play_batch(ev, n, sims, rng, adjudicate)
+            np.savez_compressed(Path(out) / f"sp_w{wid:02d}_{shard:03d}.npz", x=np.stack(X), pi_i=np.stack(PI),
+                                pi_p=np.stack(PP), v=np.array(V, np.float32))
+            played += n
+            shard += 1
+            q.put((n, len(V), res))
+    finally:
+        sf.quit()
+
+
+def main():
+    import multiprocessing as mp
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ckpt", required=True)
+    ap.add_argument("--games", type=int, default=512)
+    ap.add_argument("--parallel", type=int, default=128, help="partidas simultáneas por proceso")
+    ap.add_argument("--procs", type=int, default=10, help="procesos en paralelo")
+    ap.add_argument("--sims", type=int, default=128)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--seed", type=int, default=0)
+    a = ap.parse_args()
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    procs = max(1, min(a.procs, a.games))
+    per = [a.games // procs + (1 if i < a.games % procs else 0) for i in range(procs)]
+    ctx = mp.get_context("spawn")
+    q = ctx.Manager().Queue()
+    t0 = time.time()
     stats = {1.0: 0, 0.0: 0, -1.0: 0}
-    while played < a.games:
-        n = min(a.parallel, a.games - played)
-        X, PI, PP, V, res = play_batch(ev, n, a.sims, rng, adjudicate)
-        for r in res:
-            stats[r] = stats.get(r, 0) + 1
-        np.savez_compressed(out / f"sp_{shard:03d}.npz", x=np.stack(X), pi_i=np.stack(PI), pi_p=np.stack(PP),
-                            v=np.array(V, np.float32))
-        played += n
-        shard += 1
-        print(f"{played}/{a.games} partidas · {len(V)} posiciones en el lote · "
-              f"blancas {stats[1.0]} / tablas {stats[0.0]} / negras {stats[-1.0]} · {time.time() - t0:.0f}s",
-              flush=True)
-    sf.quit()
+    played = positions = 0
+    with ctx.Pool(procs) as pool:
+        job = pool.map_async(_worker, [(i, a.ckpt, per[i], a.parallel, a.sims, str(out), a.seed, q)
+                                       for i in range(procs) if per[i] > 0])
+        while played < a.games:
+            try:
+                n, npos, res = q.get(timeout=5)
+            except Exception:
+                if job.ready():
+                    job.get()  # propaga el error de un proceso
+                    break
+                continue
+            played += n
+            positions += npos
+            for r in res:
+                stats[r] = stats.get(r, 0) + 1
+            print(f"{played}/{a.games} partidas · {positions} posiciones · blancas {stats[1.0]} / "
+                  f"tablas {stats[0.0]} / negras {stats[-1.0]} · {time.time() - t0:.0f}s", flush=True)
+        job.get()
 
 
 if __name__ == "__main__":

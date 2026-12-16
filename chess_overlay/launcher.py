@@ -134,14 +134,14 @@ class ReportThread(QThread):
 class Launcher(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Overlay de ajedrez")
+        self.setWindowTitle("ChessLens")
         self.settings = self._load_settings()
         self.worker: Worker | None = None
         self.overlay: OverlayWindow | None = None
         self.selector: RegionSelector | None = None
 
         lay = QVBoxLayout(self)
-        title = QLabel("♞  Overlay de ajedrez con IA")
+        title = QLabel("ChessLens · overlay de ajedrez con IA")
         title.setFont(QFont("Segoe UI", 14, QFont.Bold))
         lay.addWidget(title)
 
@@ -435,10 +435,17 @@ def run_launcher() -> int:
     setup_logging()
     app = QApplication.instance() or QApplication(sys.argv)
     app.setFont(QFont("Segoe UI", 10))
+    icon = pathlib.Path(__file__).resolve().parents[1] / "assets" / "chesslens.ico"
+    if icon.exists():
+        from PySide6.QtGui import QIcon
+        app.setWindowIcon(QIcon(str(icon)))
+    if sys.platform == "win32":  # ícono propio en la barra de tareas (no el de Python)
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ChessLens.Overlay")
     CALIB_DIR.mkdir(parents=True, exist_ok=True)
     lock = QLockFile(str(CALIB_DIR / "app.lock"))
     if not lock.tryLock(200):
-        QMessageBox.information(None, "Overlay de ajedrez",
+        QMessageBox.information(None, "ChessLens",
                                 "La app ya está abierta. Búscala en la barra de tareas.")
         return 0
     app._lock = lock  # una sola ventana de la app a la vez
@@ -450,3 +457,4 @@ def run_launcher() -> int:
 
 if __name__ == "__main__":
     sys.exit(run_launcher())
+
