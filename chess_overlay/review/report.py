@@ -133,11 +133,11 @@ table{{border-collapse:collapse;width:100%}} td{{padding:5px 8px;border-bottom:1
 </style></head><body>
 <h1>{html.escape(title)}</h1><div class="muted">Generado {datetime.now():%Y-%m-%d %H:%M} · {len(review.reviews)} jugadas</div>
 <h2>Precisión</h2><div class="acc"><div>Blancas<b>{review.accuracy(W):.1f}</b></div><div>Negras<b>{review.accuracy(B):.1f}</b></div></div>
-<h2 id="lista-jugadas">Partida</h2>{_move_list(review)}
 <h2>Gráfica de evaluación</h2>{_eval_graph(review)}
 <h2>Clasificación de jugadas</h2><table><tr><th>Blancas</th><th></th><th>Negras</th></tr>{rows}</table>
 <h2>El profesor dice</h2><ul>{tips}</ul>
 <h2>Momentos clave</h2>{''.join(moments) or '<p class="muted">Sin momentos críticos.</p>'}
+<h2 id="lista-jugadas">Partida</h2>{_move_list(review)}
 <h2>Jugada a jugada</h2><table>{''.join(moves_html)}</table>
 </body></html>"""
 
