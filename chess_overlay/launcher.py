@@ -344,6 +344,11 @@ class Launcher(QWidget):
             return
         self.status.setText(f"Calibrado: tablero de {g.size}px, {'negras' if g.flipped else 'blancas'} abajo. "
                             "Revisa que la cuadrícula roja calce con las casillas.")
+        dropped = getattr(calib.classifier, "dropped", 0)
+        if dropped:
+            self.status.setText(self.status.text() + f"\nOjo: {dropped} casillas no estaban como en la posición "
+                                "inicial (¿ya se había movido una pieza?). Las ignoré; si lee mal, calibra antes "
+                                "de la primera jugada.")
         self._save_settings()
         self._refresh()
 

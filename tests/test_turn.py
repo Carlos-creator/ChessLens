@@ -131,3 +131,21 @@ def test_single_misread_square_does_not_break_game():
         u = tr.update("8/4kk2/8/8/8/8/8/8")
         assert not u.new_game
     assert tr.board.piece_at(chess.E7) == chess.Piece(chess.QUEEN, chess.WHITE)
+
+def test_move_dots_and_bad_calibration_squares():
+    import numpy as np
+    from chess_overlay.vision.classifier import PATCH, TemplateClassifier, _is_marker
+    yy, xx = np.mgrid[:PATCH, :PATCH]
+    dot = np.full((PATCH, PATCH), 128.0, np.float32)
+    dot[(yy - 20) ** 2 + (xx - 20) ** 2 <= 36] = 90.0  # puntito de jugada posible (Lichess)
+    assert _is_marker(dot.reshape(-1))
+    pawn = np.full((PATCH, PATCH), 128.0, np.float32)
+    pawn[10:32, 14:26] = 240.0
+    pawn[10:32, 14] = pawn[10:32, 25] = 20.0  # relleno claro y contorno oscuro
+    assert not _is_marker(pawn.reshape(-1))
+    # Calibración con 1.d4 ya jugado: la plantilla "P" de d2 está vacía y la de d4 tiene un peón.
+    empty = np.full(PATCH * PATCH, 128.0, np.float32)
+    t = np.stack([pawn.reshape(-1), empty, empty, pawn.reshape(-1)])
+    clf = TemplateClassifier(t, ["P", "P", ".", "."], 0.0)
+    assert clf.dropped == 2 and clf.template_labels == ["P", "."]
+    assert clf.min_piece_fg > 0.1
