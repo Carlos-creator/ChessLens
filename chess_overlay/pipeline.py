@@ -70,6 +70,7 @@ class Pipeline:
         self.last_game_id: str | None = None
         self.games_dir: Path | None = None       # None = history.GAMES_DIR
         self.game_start: chess.Board | None = None
+        self._last_status_hidden = False
 
     def reset(self) -> None:
         self.tracker.reset()
@@ -83,6 +84,18 @@ class Pipeline:
         cls = self.classifier.classify(board_img, self.geometry.flipped)
         placement = cls.placement_fen()
         t1 = time.perf_counter()
+
+        # Sin exactamente un rey por bando no es un tablero: la ventana está tapada, se movió
+        # o se cerró. No se toca la partida (no cuenta como jugada ni como partida nueva).
+        if placement.count("K") != 1 or placement.count("k") != 1:
+            self._candidate, self._candidate_count = None, 0
+            if self._last_status_hidden:
+                return None
+            self._last_status_hidden = True
+            last = self.tracker.board.copy() if self.tracker.board is not None else chess.Board(None)
+            return FrameResult(last, None, None, False, {"vision": (t1 - t0) * 1000},
+                               status="No veo el tablero en la región: ¿lo tapa otra ventana o se movió?")
+        self._last_status_hidden = False
 
         # Antirrebote: la misma colocación en N capturas seguidas (evita frames de animación).
         if placement == self._candidate:
