@@ -390,5 +390,13 @@ class Pipeline:
         saved = next((g for g in history.list_games(base) if g.game_id == gid), None)
         if saved is None:
             return None
-        return report_for_saved(self.engine, saved, movetime_ms, progress)
+        # El análisis usa su propio motor: si el del overlay se cierra o se cae a mitad
+        # (p. ej. al pulsar Detener justo al terminar la partida), el análisis no se pierde.
+        from .engines import make_engine
+        try:
+            with make_engine("auto") as eng:
+                return report_for_saved(eng, saved, movetime_ms, progress)
+        except Exception:
+            log.exception("Análisis con motor propio falló; reintento con el del overlay")
+            return report_for_saved(self.engine, saved, movetime_ms, progress)
 
