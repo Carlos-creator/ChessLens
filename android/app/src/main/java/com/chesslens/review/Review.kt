@@ -318,8 +318,10 @@ class LiveReviewer {
     fun onPosition(board: Board, analysis: Analysis, move: Move?): MoveReview? {
         var out: MoveReview? = null
         val pb = prevBoard; val pa = prevAnalysis
-        if (move != null && pb != null && pa != null && pa.lines.isNotEmpty() && move in pb.legalMoves()) {
-            out = Classifier.classify(pb, move, pa, analysis, lastReview)
+        val follows = move != null && pb != null && move in pb.legalMoves() &&
+            pb.copy().also { it.push(move) }.boardFen() == board.boardFen()
+        if (follows && pa != null && pa.lines.isNotEmpty()) {
+            out = Classifier.classify(pb!!, move!!, pa, analysis, lastReview)
             lastReview = out
             reviews.add(out)
         }

@@ -24,6 +24,8 @@ import kotlin.math.sqrt
 interface Engine {
     val name: String
     fun analyse(board: Board, movetimeMs: Int, multipv: Int = 2): Analysis
+    /** Corta la búsqueda en curso (devuelve lo encontrado hasta ese momento). */
+    fun stop() {}
     fun close() {}
 }
 
@@ -42,7 +44,11 @@ class StockfishEngine(binary: File, threads: Int = 2) : Engine {
         send("isready"); waitFor("readyok")
     }
 
-    private fun send(cmd: String) { out.write(cmd + "\n"); out.flush() }
+    @Volatile private var searching = false
+
+    private fun send(cmd: String) = synchronized(out) { out.write(cmd + "\n"); out.flush() }
+
+    override fun stop() { if (searching) runCatching { send("stop") } }
     private fun waitFor(token: String): String {
         while (true) { val l = inp.readLine() ?: error("Stockfish se cerró"); if (l.startsWith(token)) return l }
     }
@@ -52,11 +58,12 @@ class StockfishEngine(binary: File, threads: Int = 2) : Engine {
         if (multipv != multipvSet) { send("setoption name MultiPV value $multipv"); multipvSet = multipv }
         send("position fen ${board.fen()}")
         send("go movetime $movetimeMs")
+        searching = true
         val lines = HashMap<Int, Line>()
         var depth = 0
         while (true) {
             val l = inp.readLine() ?: error("Stockfish se cerró")
-            if (l.startsWith("bestmove")) break
+            if (l.startsWith("bestmove")) { searching = false; break }
             if (!l.startsWith("info") || " pv " !in l || " score " !in l) continue
             val t = l.split(" ")
             val k = t.indexOf("multipv").let { if (it >= 0) t[it + 1].toInt() else 1 }
@@ -167,13 +174,13 @@ class Mcts(private val evaluator: Evaluator, private val cPuct: Float = 1.8f, pr
         return null
     }
 
-    fun search(board: Board, deadlineMs: Long, maxSims: Int = 4000, leaves: Int = 8): Node {
+    fun search(board: Board, deadlineMs: Long, maxSims: Int = 4000, leaves: Int = 8, stop: () -> Boolean = { false }): Node {
         val root = Node()
         if (board.legalMoves().isEmpty()) return root
         val (m0, p0, v0) = evaluator.evaluate(listOf(board))[0]
         root.expand(m0, p0, v0)
         var done = 0
-        while (done < maxSims && System.currentTimeMillis() < deadlineMs) {
+        while (done < maxSims && System.currentTimeMillis() < deadlineMs && !stop()) {
             val boards = ArrayList<Board>(); val paths = ArrayList<Pair<List<Pair<Node, Int>>, Node>>()
             repeat(leaves) {
                 var node = root; val b = board.copy(); val path = ArrayList<Pair<Node, Int>>()
@@ -229,9 +236,13 @@ class RlEngine(private val evaluator: Evaluator) : Engine {
     override val name = "Agente RL (propio)"
     var lastSims = 0
 
+    @Volatile private var token = 0
+    override fun stop() { token++ }
+
     override fun analyse(board: Board, movetimeMs: Int, multipv: Int): Analysis {
         val mcts = Mcts(evaluator)
-        val root = mcts.search(board, System.currentTimeMillis() + movetimeMs)
+        val mine = token
+        val root = mcts.search(board, System.currentTimeMillis() + movetimeMs, stop = { token != mine })
         lastSims = if (root.expanded) root.N.sum().toInt() else 0
         val lines = mcts.bestLines(root, max(1, multipv)).map { (m, q, pv) ->
             Line(m, Score(Encoding.valueToCp(q), null, board.turn), pv)

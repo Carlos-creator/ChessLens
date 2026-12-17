@@ -74,6 +74,8 @@ class CaptureService : Service() {
     private var screenH = 0
 
     @Volatile private var frame: ScreenFrame? = null
+    @Volatile private var fullFrame = true
+    @Volatile private var liveGeometry: BoardGeometry? = null
     @Volatile private var frameTime = 0L
 
     private lateinit var store: Store
@@ -143,11 +145,15 @@ class CaptureService : Service() {
             try {
                 val plane = img.planes[0]
                 val buf = plane.buffer
-                // Copia en bloque (rápida); solo se convierte a píxeles la zona del tablero cuando se necesita.
-                if (System.currentTimeMillis() - frameTime < 60) return@setOnImageAvailableListener // a lo más ~15 cuadros/s
-                val bytes = ByteArray(buf.remaining())
-                buf.get(bytes)
-                frame = ScreenFrame(screenW, screenH, bytes, plane.rowStride, plane.pixelStride); frameTime = System.currentTimeMillis()
+                // Se copia siempre el cuadro más reciente (si se descartara, podría perderse el estado final
+                // de una jugada). Durante el juego solo se copian las filas del tablero, que es mucho menos.
+                val g = if (fullFrame) null else liveGeometry
+                val rs = plane.rowStride
+                val y0 = g?.y?.coerceIn(0, screenH - 1) ?: 0
+                val rows = g?.let { minOf(it.size, screenH - y0) } ?: screenH
+                val bytes = ByteArray(minOf(rows * rs, buf.remaining() - y0 * rs))
+                buf.position(y0 * rs); buf.get(bytes)
+                frame = ScreenFrame(screenW, screenH, bytes, rs, plane.pixelStride, y0); frameTime = System.currentTimeMillis()
             } finally { img.close() }
         }, bg)
         display = projection!!.createVirtualDisplay("chesslens", screenW, screenH, m.densityDpi,
@@ -299,13 +305,19 @@ class CaptureService : Service() {
 
     // --- calibración ------------------------------------------------------------------------
 
+    private val selectorLoc = IntArray(2)
+
     private fun startCalibration() {
         if (active) toggle()
+        fullFrame = true
         lateinit var v: RegionSelectView
-        val prev = geometry?.let { g -> val m = g.size * 0.04f; RectF(g.x - m, g.y - m, g.x + g.size + m, g.y + g.size + m) }
+        // El recuadro anterior está en coordenadas de pantalla; la vista usa las suyas (desplazadas por la barra de estado).
+        val prev = geometry?.let { g -> val m = g.size * 0.04f
+            RectF(g.x - m - selectorLoc[0], g.y - m - selectorLoc[1], g.x + g.size + m - selectorLoc[0], g.y + g.size + m - selectorLoc[1]) }
         v = RegionSelectView(this, prev) { r ->
             // Pasar del sistema de coordenadas de la vista al de la pantalla capturada.
             val loc = IntArray(2); v.getLocationOnScreen(loc)
+            selectorLoc[0] = loc[0]; selectorLoc[1] = loc[1]
             r?.offset(loc[0].toFloat(), loc[1].toFloat())
             main.post { finishRegion(r) }
         }
@@ -396,7 +408,7 @@ class CaptureService : Service() {
     }
 
     private fun toggle() {
-        if (active) { active = false; main.post { setPlaying(false) }; setStatus("En pausa."); return }
+        if (active) { active = false; engine?.stop(); fullFrame = true; main.post { setPlaying(false) }; setStatus("En pausa."); return }
         val g = geometry; val c = classifier
         if (g == null || c == null) { setStatus("Primero marca el tablero (botón Tablero)."); return }
         active = true
@@ -407,6 +419,7 @@ class CaptureService : Service() {
                 val movetime = prefs().getInt("movetime", 1000)
                 if (pipeline == null) pipeline = Pipeline(c, g, engine!!, movetime, stableFrames = 1) { b, r -> saveGame(b, r) }
                 pipeline!!.engine = engine!!; pipeline!!.movetimeMs = movetime
+                myColor = !pipeline!!.geometry.flipped
                 setStatus("Mirando el tablero con ${engine!!.name}…")
                 loop()
             } catch (e: Exception) {
@@ -426,13 +439,14 @@ class CaptureService : Service() {
     private fun fingerprint(img: Rgb): FloatArray {
         val out = FloatArray(64 * 3)
         val c = img.width / 8
+        val step = maxOf(2, c / 20)
         for (r in 0..7) for (col in 0..7) {
             var sr = 0f; var sg = 0f; var sb = 0f; var n = 0
             var y = r * c + c / 5
             while (y < (r + 1) * c - c / 5) {
                 var x = col * c + c / 5
-                while (x < (col + 1) * c - c / 5) { val i = y * img.width + x; sr += img.r(i); sg += img.g(i); sb += img.b(i); n++; x += 3 }
-                y += 3
+                while (x < (col + 1) * c - c / 5) { val i = y * img.width + x; sr += img.r(i); sg += img.g(i); sb += img.b(i); n++; x += step }
+                y += step
             }
             val k = (r * 8 + col) * 3
             out[k] = sr / n; out[k + 1] = sg / n; out[k + 2] = sb / n
@@ -440,62 +454,166 @@ class CaptureService : Service() {
         return out
     }
 
-    private fun changed(a: FloatArray?, b: FloatArray): Boolean =
-        a == null || (0 until 64).any { k -> (0..2).sumOf { abs(a[k * 3 + it] - b[k * 3 + it]).toDouble() } > 24 }
+    /** Celdas (en pantalla, fila*8+columna) que cambiaron, sin contar las tapadas por la capa. */
+    private fun changedCells(a: FloatArray?, b: FloatArray, ignore: Set<Int> = emptySet()): Boolean =
+        a == null || (0 until 64).any { k -> k !in ignore && (0..2).sumOf { abs(a[k * 3 + it] - b[k * 3 + it]).toDouble() } > 24 }
 
     private fun boardCrop(f: ScreenFrame, g: BoardGeometry) = f.crop(g.x, g.y, g.size, g.size)
 
-    /** Captura limpia: oculta la capa, espera un cuadro nuevo y la vuelve a mostrar. */
-    private fun cleanCapture(g: BoardGeometry): Pair<Rgb, Rgb>? {
-        val t = System.currentTimeMillis()
-        main.post { overlay?.visibility = View.INVISIBLE }
-        val a = waitFrame(t + 90) ?: return null
-        val t2 = System.currentTimeMillis()
-        val b = waitFrame(t2 + 110) ?: return null
-        main.post { overlay?.visibility = View.VISIBLE }
-        return boardCrop(a, g) to boardCrop(b, g)
+    /** Celdas de pantalla que tapa lo que dibuja la capa (flecha e insignia). */
+    @Volatile private var covered: Set<Int> = emptySet()
+
+    private fun coveredCells(g: BoardGeometry, arrow: com.chesslens.core.Move?, badge: Int): Set<Int> {
+        val out = HashSet<Int>()
+        fun cell(sq: Int) = g.cellOf(sq).let { (c, r) -> r * 8 + c }
+        if (badge >= 0) {
+            val (c, r) = g.cellOf(badge); out.add(r * 8 + c)
+            if (c < 7) out.add(r * 8 + c + 1); if (r > 0) out.add((r - 1) * 8 + c); if (c < 7 && r > 0) out.add((r - 1) * 8 + c + 1)
+        }
+        if (arrow != null) {
+            val (c0, r0) = g.cellOf(arrow.from); val (c1, r1) = g.cellOf(arrow.to)
+            for (k in 0..40) {
+                val x = c0 + 0.5 + (c1 - c0) * k / 40.0; val y = r0 + 0.5 + (r1 - r0) * k / 40.0
+                for (dx in listOf(-0.25, 0.0, 0.25)) for (dy in listOf(-0.25, 0.0, 0.25)) {
+                    val cx = (x + dx).toInt().coerceIn(0, 7); val cy = (y + dy).toInt().coerceIn(0, 7); out.add(cy * 8 + cx)
+                }
+            }
+            out.add(cell(arrow.from)); out.add(cell(arrow.to))
+        }
+        return out
     }
 
-    private fun loop() {
-        while (active) {
-            val p = pipeline ?: break
-            val g = p.geometry
-            val f = frame
-            if (f == null) { Thread.sleep(200); continue }
-            val fp = fingerprint(boardCrop(f, g))
-            if (!changed(baseline, fp)) { Thread.sleep(250); continue }
-            val (a, b) = cleanCapture(g) ?: continue
-            val clf = classifier!!
-            if (clf.classify(a, g.flipped).placementFen() != clf.classify(b, g.flipped).placementFen()) {
-                Thread.sleep(120); continue // todavía se está moviendo una pieza
-            }
-            val res = p.step(b)
-            if (res != null) show(res)
-            if (p.geometry != g) main.post { overlay?.geometry = p.geometry }
-            Thread.sleep(200) // deja que se dibuje la flecha nueva
-            frame?.let { baseline = fingerprint(boardCrop(it, p.geometry)) }
+    /**
+     * Captura limpia: oculta la capa solo si está dibujando algo, y usa el primer cuadro nuevo.
+     * Si la pantalla no cambia, no llegan cuadros nuevos: entonces el último ya está limpio.
+     */
+    private fun cleanCapture(g: BoardGeometry): Rgb? {
+        val needHide = covered.isNotEmpty()
+        if (needHide) {
+            val t = System.currentTimeMillis()
+            main.post { overlay?.visibility = View.INVISIBLE }
+            val end = t + 250
+            while (System.currentTimeMillis() < end && frameTime <= t + 16) Thread.sleep(8)
+        }
+        try {
+            val f = frame ?: return null
+            if (!f.covers(g.y, g.size)) return null
+            return boardCrop(f, g)
+        } finally {
+            if (needHide) main.post { overlay?.visibility = View.VISIBLE }
         }
     }
 
-    private fun show(res: FrameResult) {
+    // --- motor en segundo plano ---------------------------------------------------------------
+
+    private val engineExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val generation = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile private var myColor = true
+
+    /** Pide el análisis de la posición nueva y corta el que estaba en curso. */
+    private fun requestAnalysis(obs: Observation) {
+        val gen = generation.incrementAndGet()
+        engine?.stop()
+        val p = pipeline ?: return
+        val myTurn = obs.board.turn == myColor
+        engineExec.execute {
+            if (!active) return@execute
+            val stale = generation.get() != gen
+            val full = prefs().getInt("movetime", 1000)
+            // Turno propio: todo el tiempo elegido. Turno del rival: un vistazo corto (solo para clasificar).
+            val ms = when { stale -> 60; myTurn -> full; else -> minOf(full, 350) }
+            val t0 = System.currentTimeMillis()
+            val res = try { p.analyse(obs, ms) } catch (e: Exception) { setStatus("Motor: ${e.message}"); return@execute }
+            android.util.Log.i("ChessLens", "análisis ${if (myTurn) "propio" else "rival"} ${System.currentTimeMillis() - t0}ms vigente=${generation.get() == gen}")
+            if (generation.get() == gen) show(res, myTurn, System.currentTimeMillis() - t0)
+        }
+    }
+
+    private fun loop() {
+        var baseline: FloatArray? = null
+        var cleanFp: FloatArray? = null
+        while (active) {
+            val p = pipeline ?: break
+            val g = p.geometry
+            liveGeometry = g; fullFrame = false
+            val f = frame
+            if (f == null || !f.covers(g.y, g.size)) { Thread.sleep(60); continue }
+            val fp = fingerprint(boardCrop(f, g))
+            val pendingUntil = baselineAt
+            if (pendingUntil > 0) {
+                // La capa se acaba de redibujar: tomar la nueva referencia, salvo que algo haya cambiado fuera de ella.
+                if (System.currentTimeMillis() < pendingUntil) { Thread.sleep(20); continue }
+                baselineAt = 0
+                if (!changedCells(cleanFp, fp, covered)) { baseline = fp; continue }
+            } else if (!changedCells(baseline, fp)) {
+                // Jugada sin confirmar (p. ej. varias jugadas de golpe): volver a mirar aunque la pantalla no cambie.
+                if (recheckAt == 0L || System.currentTimeMillis() < recheckAt) { Thread.sleep(35); continue }
+            }
+            recheckAt = 0L
+            // Esperar a que termine la animación de la pieza: sin cuadros nuevos por 90 ms.
+            if (System.currentTimeMillis() - frameTime < 90) { Thread.sleep(25); continue }
+            val img = cleanCapture(g) ?: continue
+            cleanFp = fingerprint(img)
+            val obs = p.observe(img)
+            if (obs != null) android.util.Log.i("ChessLens", "jugada vista: ${obs.board.moveStack.lastOrNull()?.uci()} visión=${obs.visionMs}ms")
+            if (p.geometry != g) main.post { overlay?.geometry = p.geometry }
+            if (obs == null) { baseline = null; baselineAt = System.currentTimeMillis() + 120; continue }
+            if (obs.analyse) {
+                showObservation(obs)
+                requestAnalysis(obs)
+            } else {
+                if (obs.status.isNotEmpty()) setStatus(obs.status)
+                recheckAt = System.currentTimeMillis() + 700
+            }
+            baselineAt = System.currentTimeMillis() + 120
+        }
+    }
+
+    @Volatile private var baselineAt = 0L
+    private var recheckAt = 0L
+
+    /** Apenas se ve la jugada: quitar la flecha vieja y avisar que se está pensando. */
+    private fun showObservation(obs: Observation) {
+        val myTurn = obs.board.turn == myColor
+        main.post {
+            val o = overlay ?: return@post
+            o.geometry = o.geometry?.withFlipped(obs.flipped)
+            o.arrow = null
+            if (obs.newGame) o.badgeClass = null
+            if (obs.hidden) { o.badgeClass = null; o.whiteCp = null }
+            covered = coveredCells(o.geometry!!, null, if (o.badgeClass != null) o.badgeSquare else -1)
+            o.invalidate()
+        }
+        when {
+            obs.hidden -> setStatus(obs.status)
+            obs.board.isGameOver(true) -> {}
+            myTurn -> setStatus("Tu turno: pensando…" + if (obs.status.isNotEmpty()) "\n" + obs.status else "")
+            else -> setStatus("Turno del rival…" + if (obs.status.isNotEmpty()) "\n" + obs.status else "")
+        }
+    }
+
+    private fun show(res: FrameResult, myTurn: Boolean, ms: Long) {
         val an = res.analysis
         val rv = res.review
         main.post {
             val o = overlay ?: return@post
             o.geometry = o.geometry?.withFlipped(res.flipped)
-            o.arrow = an?.lines?.firstOrNull()?.move?.takeIf { an.engine != "terminal" }
+            // La flecha solo se muestra en tu turno; en el del rival, solo la evaluación y la clasificación.
+            o.arrow = an?.lines?.firstOrNull()?.move?.takeIf { an.engine != "terminal" && myTurn }
             o.whiteCp = an?.best?.score?.whiteCp()
             if (rv != null) { o.badgeSquare = rv.move.to; o.badgeClass = rv.cls }
             if (res.newGame || an == null) { o.badgeClass = null }
             if (an == null) { o.arrow = null; o.whiteCp = null }
+            covered = coveredCells(o.geometry!!, o.arrow, if (o.badgeClass != null) o.badgeSquare else -1)
             o.invalidate()
+            baselineAt = System.currentTimeMillis() + 120
         }
         val best = an?.lines?.firstOrNull()
         val sb = StringBuilder()
         if (rv != null) sb.append("${rv.san}: ${rv.cls.label}. ")
         if (best != null && an.engine != "terminal") {
             val san = runCatching { res.board.san(best.move) }.getOrDefault(best.move.uci())
-            sb.append("Mejor: $san (${best.score.label()})")
+            if (myTurn) sb.append("Mejor: $san (${best.score.label()})") else sb.append("Turno del rival (${best.score.label()})")
         }
         if (res.board.isGameOver(true)) sb.append("Fin de la partida: ${res.board.result()}. Pulsa Análisis.")
         if (res.status.isNotEmpty()) sb.append("\n").append(res.status)
@@ -515,7 +633,7 @@ class CaptureService : Service() {
         val b = p?.currentGame()
         val file = if (b != null) {
             val id = gameId ?: store.newGameId().also { gameId = it }
-            store.saveGame(id, b, p.reviewer.reviews.toList()); gameId = id
+            store.saveGame(id, b, p.reviewsSnapshot()); gameId = id
             File(store.gamesDir, "$id.html")
         } else store.games().firstOrNull()
         if (file == null) { setStatus("Todavía no hay partidas para analizar."); return }
@@ -526,9 +644,10 @@ class CaptureService : Service() {
     override fun onDestroy() {
         active = false
         running = false
-        pipeline?.currentGame()?.let { saveGame(it, pipeline!!.reviewer.reviews.toList()) }
+        pipeline?.currentGame()?.let { saveGame(it, pipeline!!.reviewsSnapshot()) }
         listOfNotNull(overlay, panel, selector, bubble).forEach { runCatching { wm.removeView(it) } }
         display?.release(); reader?.close(); projection?.stop()
+        engine?.stop(); engineExec.shutdownNow()
         engine?.close()
         bgThread.quitSafely()
         super.onDestroy()
@@ -536,11 +655,14 @@ class CaptureService : Service() {
 }
 
 /** Captura de pantalla cruda (RGBA del ImageReader). */
-class ScreenFrame(val width: Int, val height: Int, val bytes: ByteArray, private val rowStride: Int, private val pixelStride: Int) {
+class ScreenFrame(val width: Int, val height: Int, val bytes: ByteArray, private val rowStride: Int, private val pixelStride: Int,
+                  private val yOffset: Int = 0) {
+    private val rows = bytes.size / rowStride
+    fun covers(y: Int, h: Int) = y >= yOffset && y + h <= yOffset + rows
     fun crop(x: Int, y: Int, w: Int, h: Int): Rgb {
         val out = IntArray(w * h)
         for (yy in 0 until h) {
-            val sy = (y + yy).coerceIn(0, height - 1)
+            val sy = (y + yy - yOffset).coerceIn(0, rows - 1)
             val row = sy * rowStride
             for (xx in 0 until w) {
                 val o = row + (x + xx).coerceIn(0, width - 1) * pixelStride
