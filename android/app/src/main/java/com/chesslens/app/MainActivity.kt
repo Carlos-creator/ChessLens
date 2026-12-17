@@ -1,0 +1,112 @@
+package com.chesslens.app
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+
+/** Pantalla principal: elegir motor y fuerza, dar permisos e iniciar el overlay. */
+class MainActivity : Activity() {
+    private val reqCapture = 7
+    private lateinit var store: Store
+    private lateinit var history: LinearLayout
+
+    private fun prefs() = getSharedPreferences(CaptureService.PREFS, Context.MODE_PRIVATE)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        store = Store(filesDir)
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
+        fun label(t: String, size: Float = 15f, bold: Boolean = false) = TextView(this).apply {
+            text = t; textSize = size; setTextColor(Color.WHITE); if (bold) typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, pad / 2, 0, pad / 4)
+        }.also { root.addView(it) }
+
+        label("♞ ChessLens", 26f, true)
+        label("Mira el tablero de cualquier app de ajedrez, te sugiere la mejor jugada y clasifica cada movimiento (incluida la Engañosa).", 14f)
+
+        label("Motor", 17f, true)
+        val engines = RadioGroup(this)
+        val sf = RadioButton(this).apply { text = "Stockfish"; id = 1; setTextColor(Color.WHITE) }
+        val rl = RadioButton(this).apply { text = "Agente RL (propio)"; id = 2; setTextColor(Color.WHITE) }
+        engines.addView(sf); engines.addView(rl)
+        engines.check(if (prefs().getString("engine", "stockfish") == "rl") 2 else 1)
+        engines.setOnCheckedChangeListener { _, id -> prefs().edit().putString("engine", if (id == 2) "rl" else "stockfish").apply() }
+        root.addView(engines)
+
+        label("Fuerza", 17f, true)
+        val strength = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val opts = listOf("Rápido" to 300, "Normal" to 1000, "Máximo" to 3000)
+        for ((i, o) in opts.withIndex()) strength.addView(RadioButton(this).apply { text = o.first; id = 10 + i; setTextColor(Color.WHITE) })
+        val cur = prefs().getInt("movetime", 1000)
+        strength.check(10 + opts.indexOfFirst { it.second == cur }.coerceAtLeast(0))
+        strength.setOnCheckedChangeListener { _, id -> prefs().edit().putInt("movetime", opts[id - 10].second).apply() }
+        root.addView(strength)
+
+        val start = Button(this).apply { text = "▶ Iniciar overlay"; textSize = 18f }
+        start.setOnClickListener { launch() }
+        root.addView(start)
+        val stop = Button(this).apply { text = "■ Detener" }
+        stop.setOnClickListener { stopService(Intent(this, CaptureService::class.java)) }
+        root.addView(stop)
+
+        label("Cómo se usa", 17f, true)
+        label("1. Pulsa Iniciar, elige «Pantalla completa» y acepta.\n2. Abre tu app de ajedrez en la posición inicial.\n3. En el panel flotante pulsa ◎ y encierra el tablero.\n4. Pulsa ▶ y juega. ⏯ se une a una partida ya empezada, ⇄ corrige el turno y 📊 abre el análisis.", 14f)
+
+        label("Partidas pasadas", 17f, true)
+        history = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(history)
+
+        setContentView(ScrollView(this).apply { setBackgroundColor(Color.rgb(31, 30, 28)); addView(root) })
+        if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        history.removeAllViews()
+        val games = store.games()
+        if (games.isEmpty()) history.addView(TextView(this).apply { text = "Aún no hay partidas."; setTextColor(Color.GRAY) })
+        for (f in games.take(30)) history.addView(Button(this).apply {
+            text = "📊 " + f.nameWithoutExtension.replace('_', ' ')
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setOnClickListener { startActivity(Intent(this@MainActivity, ReportActivity::class.java).putExtra("file", f.absolutePath)) }
+        })
+    }
+
+    private fun launch() {
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Activa \"Mostrar sobre otras apps\" para ChessLens y vuelve.", Toast.LENGTH_LONG).show()
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            return
+        }
+        if (CaptureService.running) { Toast.makeText(this, "El overlay ya está activo.", Toast.LENGTH_SHORT).show(); return }
+        val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        @Suppress("DEPRECATION") startActivityForResult(mpm.createScreenCaptureIntent(), reqCapture)
+    }
+
+    @Deprecated("API clásica, suficiente aquí")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != reqCapture) return
+        if (resultCode != RESULT_OK || data == null) { Toast.makeText(this, "Sin permiso de captura no puedo ver el tablero.", Toast.LENGTH_LONG).show(); return }
+        val i = Intent(this, CaptureService::class.java).putExtra(CaptureService.EXTRA_CODE, resultCode).putExtra(CaptureService.EXTRA_DATA, data)
+        startForegroundService(i)
+        moveTaskToBack(true)
+    }
+}

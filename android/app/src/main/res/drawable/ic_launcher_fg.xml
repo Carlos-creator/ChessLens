@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- tablero 2x2 -->
+    <path android:fillColor="#F0D9B5" android:pathData="M30,30h24v24h-24z M54,54h24v24h-24z" />
+    <path android:fillColor="#B58863" android:pathData="M54,30h24v24h-24z M30,54h24v24h-24z" />
+    <!-- lente -->
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="6" android:fillColor="#00000000"
+        android:pathData="M54,36a18,18 0,1 1,-0.01 0z" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="7" android:strokeLineCap="round"
+        android:pathData="M67,67L80,80" />
+</vector>

@@ -6,7 +6,7 @@ Captura la pantalla, reconoce el tablero de **cualquier plataforma** (Lichess, C
 - la **clasificación en vivo** de la última jugada (Brillante, Genial, Mejor, Excelente, Buena, **Engañosa**, Libro, Forzada, Imprecisión, Error, Omisión, Error grave),
 - el **comentario del profesor** y, al final, un **análisis post-partida** en HTML con un PGN anotado.
 
-El diseño está en [ARCHITECTURE.md](ARCHITECTURE.md).
+Hay versión para **PC (Windows)** y para **Android**. El diseño está en [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Instalación (Windows, Python 3.12)
 
@@ -96,6 +96,27 @@ Necesita una GPU NVIDIA y Stockfish en `engines_bin/`:
 ```
 
 Copia el mejor modelo como `models/chesslens_best.onnx` para que lo use la app.
+
+## Android
+
+La app Android (carpeta `android/`, Kotlin) hace lo mismo que la de PC: captura la pantalla con MediaProjection, lee el tablero de cualquier app de ajedrez, dibuja la flecha, la barra de evaluación y la clasificación en vivo en una capa flotante, y guarda cada partida con su análisis tipo profesor.
+
+**Instalar:** descarga `ChessLens-3.0.0-arm64.apk` desde [Releases](https://github.com/Carlos-creator/ChessLens/releases), ábrelo en el teléfono y permite instalar apps de esa fuente.
+
+**Usar:**
+1. Elige el motor (Stockfish o Agente RL) y la fuerza, y pulsa **Iniciar overlay**. Activa «Mostrar sobre otras apps» si lo pide.
+2. En la captura de pantalla elige **Pantalla completa** y acepta.
+3. Abre tu app de ajedrez en la posición inicial. En el panel flotante pulsa **◎**, encierra el tablero y pulsa **Listo**.
+4. Pulsa **▶** y juega. **⏯** se une a una partida ya empezada, **⇄** corrige el turno y **📊** abre el análisis.
+
+**Compilar:** requiere JDK 17 y el Android SDK 34. Antes, copia `models/chesslens_best.onnx` a `android/app/src/main/assets/chesslens.onnx` y el binario oficial `stockfish-android-arm64-universal` de Stockfish 19 a `android/app/src/main/jniLibs/arm64-v8a/libstockfish.so` (ninguno va en git por su tamaño).
+
+```powershell
+cd android
+.\gradlew.bat testDebugUnitTest assembleRelease
+```
+
+Stockfish es software libre bajo licencia GPLv3. El APK incluye el binario oficial sin modificar; su código fuente está en [official-stockfish/Stockfish](https://github.com/official-stockfish/Stockfish).
 
 ## Pruebas
 
