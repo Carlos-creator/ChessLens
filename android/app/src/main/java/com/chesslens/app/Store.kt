@@ -16,15 +16,12 @@ class Store(private val dir: File) {
     private val calibFile = File(dir, "calibracion.bin")
     val gamesDir = File(dir, "partidas").apply { mkdirs() }
 
+    private val piecesDir = File(dir, "piezas")
+
     fun saveCalibration(geo: BoardGeometry, clf: TemplateClassifier) {
         DataOutputStream(calibFile.outputStream().buffered()).use { o ->
             o.writeInt(2); o.writeInt(geo.x); o.writeInt(geo.y); o.writeInt(geo.size); o.writeBoolean(geo.flipped)
-            o.writeFloat(clf.emptyFg)
-            for (bg in listOf(clf.bgLight, clf.bgDark)) for (i in 0..2) o.writeFloat(bg?.get(i) ?: -1f)
-            o.writeInt(clf.templates.size)
-            for ((t, l) in clf.templates.zip(clf.labels)) {
-                o.writeChar(l.code); o.writeInt(t.size); for (v in t) o.writeFloat(v)
-            }
+            writeClf(o, clf)
         }
     }
 
@@ -34,14 +31,44 @@ class Store(private val dir: File) {
             DataInputStream(calibFile.inputStream().buffered()).use { i ->
                 check(i.readInt() == 2)
                 val geo = BoardGeometry(i.readInt(), i.readInt(), i.readInt(), i.readBoolean())
-                val ef = i.readFloat()
-                val bgs = List(2) { FloatArray(3) { i.readFloat() } }
-                val n = i.readInt()
-                val ts = ArrayList<FloatArray>(); val ls = ArrayList<Char>()
-                repeat(n) { ls.add(i.readChar()); val sz = i.readInt(); ts.add(FloatArray(sz) { i.readFloat() }) }
-                geo to TemplateClassifier(ts, ls, ef, bgs[0].takeIf { it[0] >= 0 }, bgs[1].takeIf { it[0] >= 0 })
+                geo to readClf(i)
             }
         }.getOrNull()
+    }
+
+    /** Guarda un juego completo de piezas (aprendido en la posición inicial) por tema de tablero,
+     *  para poder unirse más tarde a partidas en curso en ese mismo tablero. */
+    fun rememberPieces(clf: TemplateClassifier) {
+        val l = clf.bgLight ?: return; val d = clf.bgDark ?: return
+        if (!clf.complete) return
+        piecesDir.mkdirs()
+        val key = (l.toList() + d.toList()).joinToString("-") { it.toInt().toString() }
+        DataOutputStream(File(piecesDir, "$key.bin").outputStream().buffered()).use { writeClf(it, clf) }
+    }
+
+    /** Un juego de piezas ya aprendido para un tablero con los mismos colores que `probe`. */
+    fun knownPieces(probe: TemplateClassifier): TemplateClassifier? =
+        (piecesDir.listFiles() ?: emptyArray()).sortedByDescending { it.lastModified() }.firstNotNullOfOrNull { f ->
+            runCatching { DataInputStream(f.inputStream().buffered()).use { readClf(it) } }.getOrNull()
+                ?.takeIf { probe.sameTheme(it) }
+        }
+
+    private fun writeClf(o: DataOutputStream, clf: TemplateClassifier) {
+        o.writeFloat(clf.emptyFg)
+        for (bg in listOf(clf.bgLight, clf.bgDark)) for (i in 0..2) o.writeFloat(bg?.get(i) ?: -1f)
+        o.writeInt(clf.templates.size)
+        for ((t, l) in clf.templates.zip(clf.labels)) {
+            o.writeChar(l.code); o.writeInt(t.size); for (v in t) o.writeFloat(v)
+        }
+    }
+
+    private fun readClf(i: DataInputStream): TemplateClassifier {
+        val ef = i.readFloat()
+        val bgs = List(2) { FloatArray(3) { i.readFloat() } }
+        val n = i.readInt()
+        val ts = ArrayList<FloatArray>(); val ls = ArrayList<Char>()
+        repeat(n) { ls.add(i.readChar()); val sz = i.readInt(); ts.add(FloatArray(sz) { i.readFloat() }) }
+        return TemplateClassifier(ts, ls, ef, bgs[0].takeIf { it[0] >= 0 }, bgs[1].takeIf { it[0] >= 0 })
     }
 
     fun newGameId(): String {

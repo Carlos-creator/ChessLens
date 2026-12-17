@@ -192,6 +192,16 @@ class TemplateClassifier(
     val dropped: Int
     val minPieceFg: Float
 
+    /** ¿Tiene plantilla de los 12 tipos de pieza? (no si se calibró a mitad de partida) */
+    val complete: Boolean get() = "PNBRQKpnbrqk".all { it in labels }
+
+    fun sameTheme(o: TemplateClassifier, tol: Float = 30f): Boolean {
+        val a = bgLight ?: return false; val b = bgDark ?: return false
+        val c = o.bgLight ?: return false; val d = o.bgDark ?: return false
+        fun dist(x: FloatArray, y: FloatArray) = kotlin.math.sqrt((0..2).sumOf { ((x[it] - y[it]) * (x[it] - y[it])).toDouble() })
+        return dist(a, c) < tol && dist(b, d) < tol
+    }
+
     init {
         // Descarta plantillas incoherentes (se calibró con una pieza ya movida).
         val fgs = templatesIn.map { t -> t.count { it != 128f }.toFloat() / t.size }
@@ -254,6 +264,18 @@ class TemplateClassifier(
             val ef = emptyFgs.sorted().let { if (it.isEmpty()) 0.02f else it[((it.size - 1) * 0.95).toInt()] }
             fun med(l: List<FloatArray>) = FloatArray(3) { ch -> median(FloatArray(l.size) { l[it][ch] }) }
             return TemplateClassifier(vecs, labs, ef, med(light), med(dark))
+        }
+
+        /** ¿Piezas justo en las 4 filas de la posición inicial y nada en el medio? Calibrar con otra
+         *  posición enseñaría mal las piezas (p. ej. un caballo leído como torre). */
+        fun looksLikeStart(img: Rgb): Boolean {
+            val cells = cropCells(img)
+            var wrong = 0
+            for (i in 0 until 64) {
+                val occ = normalizeCell(cells[i]).second > 0.06f
+                if (occ != (i / 8 in setOf(0, 1, 6, 7))) wrong++
+            }
+            return wrong <= 1
         }
 
         /** En la posición inicial, ¿están las negras abajo? (piezas de abajo más oscuras). */

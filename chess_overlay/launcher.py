@@ -524,6 +524,9 @@ class Launcher(QWidget):
         self.worker.report_failed.connect(lambda msg: QMessageBox.information(self, "Análisis post-partida", msg))
         self._apply_toggles()
         self._move_off_board(calib.geometry)
+        if set("PNBRQKpnbrqk") - set(calib.classifier.template_labels):
+            self.status.setText("⚠ La calibración se hizo a mitad de partida y le faltan piezas (puede leer un caballo "
+                                "como torre). Vuelve a calibrar una vez con la posición inicial.")
         self.overlay.show()
         self.worker.start()
         log.info("Overlay iniciado: motor=%s movetime=%s geo=%s", self.engine_box.currentData(),

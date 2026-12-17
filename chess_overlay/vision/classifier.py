@@ -222,6 +222,18 @@ class TemplateClassifier:
                 conf[sq] = float(np.clip((d2 - d1) / (d2 + 1e-6), 0, 1))
         return ClassifiedBoard(labels, conf, highlighted)
 
+    # --- piezas que faltan -----------------------------------------------------------
+    def missing(self) -> set[str]:
+        """Tipos de pieza sin plantilla. Pasa al calibrar a mitad de partida: si no hay caballos
+        en el tablero, la app no sabe cómo se ven y un caballo se lee como torre o alfil."""
+        return set("PNBRQKpnbrqk") - set(self.template_labels)
+
+    def same_theme(self, other: "TemplateClassifier", tol: float = 30.0) -> bool:
+        if self.bg_light is None or other.bg_light is None:
+            return False
+        return (np.linalg.norm(np.asarray(self.bg_light) - np.asarray(other.bg_light)) < tol and
+                np.linalg.norm(np.asarray(self.bg_dark) - np.asarray(other.bg_dark)) < tol)
+
     # --- persistencia ------------------------------------------------------------
     def save(self, path: Path) -> None:
         extra = {}

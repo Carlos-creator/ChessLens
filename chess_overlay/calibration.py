@@ -6,6 +6,7 @@ from __future__ import annotations
 from .paths import DATA_DIR
 
 import json
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from .geometry import BoardGeometry
 from .vision import TemplateClassifier, locate_board
 
 CALIB_DIR = DATA_DIR / "calibration"
+log = logging.getLogger("chess_overlay")
 
 
 @dataclass
@@ -31,12 +33,58 @@ class Calibration:
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "calib.json").write_text(json.dumps(self.geometry.to_dict(), indent=2))
         self.classifier.save(folder / "templates.npz")
+        if not self.reused:  # piezas aprendidas en la posición inicial: guardarlas por tema de tablero
+            remember_pieces(self.classifier, folder)
+
 
     @classmethod
     def load(cls, folder: Path | None = None) -> "Calibration":
         folder = folder or CALIB_DIR
         geo = BoardGeometry.from_dict(json.loads((folder / "calib.json").read_text()))
         return cls(geo, TemplateClassifier.load(folder / "templates.npz"))
+
+
+def _theme_key(clf: TemplateClassifier) -> str:
+    return "-".join(str(int(v)) for v in np.concatenate([clf.bg_light, clf.bg_dark]))
+
+
+def remember_pieces(clf: TemplateClassifier, folder: Path | None = None) -> None:
+    """Guarda un juego completo de piezas (aprendido en la posición inicial) por tema de tablero,
+    para poder unirse más tarde a partidas en curso en ese mismo tablero."""
+    if clf.bg_light is None or set("PNBRQKpnbrqk") - set(clf.template_labels):
+        return
+    lib = (folder or CALIB_DIR) / "piezas"
+    lib.mkdir(parents=True, exist_ok=True)
+    clf.save(lib / f"{_theme_key(clf)}.npz")
+
+
+def known_pieces(crop: np.ndarray, folder: Path | None = None) -> TemplateClassifier | None:
+    """Un juego de piezas ya aprendido cuyo tablero tiene los mismos colores que `crop`."""
+    lib = (folder or CALIB_DIR) / "piezas"
+    if not lib.exists():
+        return None
+    probe = TemplateClassifier.calibrate(crop, False)  # solo para medir los colores de las casillas
+    for f in sorted(lib.glob("*.npz"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            clf = TemplateClassifier.load(f)
+        except (OSError, ValueError, KeyError):
+            continue
+        if probe.same_theme(clf):
+            return clf
+    return None
+
+
+def looks_like_start(crop: np.ndarray) -> bool:
+    """¿Hay piezas justo en las 4 filas de la posición inicial y nada en el medio?
+    Calibrar con otra posición enseñaría mal las piezas (p. ej. un caballo como torre)."""
+    from .vision.classifier import _crop_cells, normalize_cell
+    occ = [normalize_cell(c)[1] > 0.06 for c in _crop_cells(crop)]
+    wrong = sum(occ[i] != (i // 8 in (0, 1, 6, 7)) for i in range(64))
+    return wrong <= 1
+
+
+class NotStartPosition(RuntimeError):
+    pass
 
 
 def calibrate_from_image(screen: np.ndarray, offset: tuple[int, int] = (0, 0),
@@ -51,6 +99,16 @@ def calibrate_from_image(screen: np.ndarray, offset: tuple[int, int] = (0, 0),
     else:
         x, y, size = region[0] - offset[0], region[1] - offset[1], region[2]
     crop = screen[y:y + size, x:x + size]
+    if not looks_like_start(crop):
+        known = known_pieces(crop)
+        if known is None:
+            raise NotStartPosition(
+                "El tablero no está en la posición inicial, y todavía no conozco las piezas de este tablero. "
+                "Calibra una vez con la posición inicial (por ejemplo, en el tablero de análisis del mismo "
+                "sitio); después ya puedes unirte a partidas en curso.")
+        fl = min((False, True), key=lambda f: _back_rank_pawns(known.classify(crop, f).placement_fen()))
+        geo = BoardGeometry(x + offset[0], y + offset[1], size, fl)
+        return Calibration(geo, known, reused=True), crop.copy()
     flipped = TemplateClassifier.detect_flipped(crop)
     clf = TemplateClassifier.calibrate(crop, flipped)
     geo = BoardGeometry(x + offset[0], y + offset[1], size, flipped)
@@ -102,9 +160,13 @@ def auto_detect(monitors: list[dict]) -> tuple[Calibration, Path, int] | None:
             region = (x + found[0], y + found[1], found[2])
             calib = _relocate(area, (x, y), region)
             if calib is None:
-                calib, debug = calibrate_from_image(area, (x, y), region)
+                try:
+                    calib, debug = calibrate_from_image(area, (x, y), region)
+                except NotStartPosition:
+                    continue
                 crop = area[found[1]:found[1] + found[2], found[0]:found[0] + found[2]]
-                if calib.classifier.classify(crop, calib.geometry.flipped).placement_fen() != chess.STARTING_BOARD_FEN:
+                if not calib.reused and \
+                        calib.classifier.classify(crop, calib.geometry.flipped).placement_fen() != chess.STARTING_BOARD_FEN:
                     continue  # no era un tablero en la posición inicial
             else:
                 crop = area[found[1]:found[1] + found[2], found[0]:found[0] + found[2]]
@@ -156,10 +218,14 @@ def _relocate(area: np.ndarray, offset: tuple[int, int], region: tuple[int, int,
         old = Calibration.load()
     except Exception:
         return None
+    if set("PNBRQKpnbrqk") - set(old.classifier.template_labels):
+        return None  # calibración incompleta (hecha a mitad de partida): no reutilizarla
     x, y, size = region[0] - offset[0], region[1] - offset[1], region[2]
     crop = area[y:y + size, x:x + size]
     if crop.shape[0] < 64 or crop.shape[1] < 64:
         return None
+    if looks_like_start(crop):
+        return None  # posición inicial: aprender las piezas de nuevo (corrige una calibración mala)
     best = None
     for flipped in (old.geometry.flipped, not old.geometry.flipped):
         fen = old.classifier.classify(crop, flipped).placement_fen()

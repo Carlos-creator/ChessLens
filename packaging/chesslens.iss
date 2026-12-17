@@ -1,7 +1,7 @@
 ; Instalador de Windows de ChessLens (Inno Setup 6).
 ; Compilar:  ISCC.exe packaging\chesslens.iss   (después de PyInstaller, ver packaging\build_windows.ps1)
 
-#define AppVersion "3.2.4"
+#define AppVersion "3.2.5"
 
 [Setup]
 AppId={{6B0E7C1A-3C4F-4B7B-9D2E-5C1E9A7B3F10}

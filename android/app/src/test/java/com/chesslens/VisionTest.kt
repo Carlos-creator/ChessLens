@@ -81,6 +81,18 @@ class VisionTest {
         assertEquals(b.boardFen(), clf.classify(Render.board(b), false).placementFen())
     }
 
+    @Test fun midGamePositionIsNotUsedToLearnPieces() {
+        // Calibrar con esta posición (sin caballos en b1/g1) haría leer los caballos como torres.
+        val mid = Board.fromFen("4r3/1ppk2pp/2n2p2/p7/8/2N2N2/P2B1PPP/R5K1 w - - 0 1")
+        assertTrue(TemplateClassifier.looksLikeStart(Render.board(start)))
+        assertFalse(TemplateClassifier.looksLikeStart(Render.board(mid, flipped = true)))
+        val learned = TemplateClassifier.calibrate(Render.board(start), false)
+        assertTrue(learned.complete)
+        val probe = TemplateClassifier.calibrate(Render.board(mid, flipped = true), false)
+        assertTrue(probe.sameTheme(learned))
+        assertEquals(mid.boardFen(), learned.classify(Render.board(mid, flipped = true), true).placementFen())
+    }
+
     @Test fun moveDotsAreNotPieces() {
         val clf = TemplateClassifier.calibrate(Render.board(start), false)
         val b = Board.start(); b.push(Move.fromUci("e2e4"))
