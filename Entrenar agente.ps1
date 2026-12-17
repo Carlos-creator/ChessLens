@@ -14,7 +14,7 @@ $last = Get-ChildItem (Join-Path $root 'models\ckpt') -Filter 'gen*.pt' |
     ForEach-Object { [int]($_.BaseName -replace 'gen', '') } | Sort-Object | Select-Object -Last 1
 $start = $last + 1
 $log = Join-Path $root 'models\entrenamiento.log'
-$p = Start-Process -FilePath $py -ArgumentList '-u', '-m', 'chess_overlay.rl.loop', '--start', $start, '--iters', '40' `
+$p = Start-Process -FilePath $py -ArgumentList '-u', '-m', 'chess_overlay.rl.loop', '--start', $start, '--iters', '1000' `
     -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru
 $p.Id | Set-Content $pidFile
 Write-Host "Entrenamiento iniciado desde gen$start (PID $($p.Id)). Cada generación tarda ~45 min."

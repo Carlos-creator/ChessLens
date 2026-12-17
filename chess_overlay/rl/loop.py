@@ -47,14 +47,24 @@ def main():
     ap.add_argument("--window", type=int, default=3, help="iteraciones de self-play que se usan al entrenar")
     ap.add_argument("--levels", nargs="+", default=["1500", "1700", "1900", "2100"])
     ap.add_argument("--eval-games", type=int, default=24)
+    ap.add_argument("--patience", type=int, default=4, help="parar si el Elo no mejora en N generaciones seguidas")
+    ap.add_argument("--target", type=int, default=2200, help="parar al llegar a este Elo")
+    ap.add_argument("--teach", type=int, default=80_000,
+                    help="posiciones nuevas etiquetadas por Stockfish (maestro) en cada generación; 0 = solo self-play")
     a = ap.parse_args()
+    stale = 0
 
     for g in range(a.start, a.start + a.iters):
         prev = f"gen{g - 1}"
         sp = DATA / f"sp{g}"
         _run("chess_overlay.rl.selfplay", "--ckpt", str(MODELS / "ckpt" / f"{prev}.pt"), "--games", str(a.games),
              "--sims", str(a.sims), "--procs", str(a.procs), "--out", str(sp), "--seed", str(g))
+        if a.teach > 0:
+            # Stockfish como maestro: posiciones nuevas con su mejor jugada y su evaluación.
+            _run("chess_overlay.rl.datagen", "--positions", str(a.teach), "--out", str(DATA / f"teach{g}"),
+                 "--seed", str(1000 + g))
         sp_dirs = [str(DATA / f"sp{k}") for k in range(max(1, g - a.window + 1), g + 1) if (DATA / f"sp{k}").exists()]
+        sp_dirs += [str(DATA / f"teach{k}") for k in range(max(1, g - a.window + 1), g + 1) if (DATA / f"teach{k}").exists()]
         _run("chess_overlay.rl.train", "--data", str(DATA / "distill"), *sp_dirs, "--init",
              str(MODELS / "ckpt" / f"{prev}.pt"), "--name", f"gen{g}", "--epochs", str(a.epochs), "--lr", str(a.lr))
         _run("chess_overlay.rl.evaluate", "--model", str(MODELS / f"chesslens_gen{g}.onnx"), "--label", f"gen{g}",
@@ -65,8 +75,19 @@ def main():
             shutil.copyfile(MODELS / f"chesslens_gen{g}.onnx", MODELS / "chesslens_best.onnx")
             best_file.write_text(json.dumps({"label": f"gen{g}", "elo": new}))
             print(f"gen{g} es la nueva mejor ({new} Elo)", flush=True)
+            stale = 0
+        else:
+            stale += 1
+            print(f"gen{g}: {new} Elo, no supera a la mejor ({best['elo']}); {stale}/{a.patience} sin mejorar", flush=True)
         _run("chess_overlay.rl.progress")
         _prune(g, a.window)
+        top = json.loads((MODELS / "best.json").read_text())["elo"]
+        if top >= a.target:
+            print(f"Meta alcanzada: {top} Elo. Fin del entrenamiento.", flush=True)
+            break
+        if stale >= a.patience:
+            print(f"El Elo no mejoró en {stale} generaciones seguidas. Fin del entrenamiento (mejor: {top}).", flush=True)
+            break
 
 
 def _prune(g: int, window: int) -> None:
@@ -79,9 +100,9 @@ def _prune(g: int, window: int) -> None:
         label = f.stem.replace("chesslens_", "")
         if label not in keep:
             f.unlink(missing_ok=True)
-    for d in DATA.glob("sp*"):
+    for d in list(DATA.glob("sp*")) + list(DATA.glob("teach*")):
         try:
-            k = int(d.name[2:])
+            k = int(d.name.lstrip("spteach"))
         except ValueError:
             continue
         if k <= g - window:
