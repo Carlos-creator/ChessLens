@@ -257,6 +257,12 @@ class Launcher(QWidget):
         row_mode.addWidget(self.mode_box)
         row_mode.addWidget(self.hint_box)
         row_mode.addStretch(1)
+        self.chk_pin = QCheckBox("📌 Fijar encima")
+        self.chk_pin.setToolTip("Mantiene esta ventana encima del navegador aunque hagas clic en el tablero")
+        self.chk_pin.setChecked(bool(self.settings.get("pinned", False)))
+        self.chk_pin.toggled.connect(self._set_pinned)
+        row_mode.addWidget(self.chk_pin)
+        self._set_pinned(self.chk_pin.isChecked(), save=False)
         l3.addLayout(row2)
         l3.addLayout(row_mode)
         l3.addWidget(self.chk_record)
@@ -341,6 +347,16 @@ class Launcher(QWidget):
         CALIB_DIR.mkdir(parents=True, exist_ok=True)
         self.settings.update(monitor=self.monitor_box.currentData(), movetime=self.movetime.value())
         SETTINGS.write_text(json.dumps(self.settings, indent=2))
+
+    def _set_pinned(self, on: bool, save: bool = True):
+        """📌 Mantener la ventana siempre encima (p. ej. del navegador) aunque se haga clic fuera."""
+        visible = self.isVisible()
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, bool(on))
+        if visible:
+            self.show()  # cambiar las banderas oculta la ventana; se vuelve a mostrar en su sitio
+        if save:
+            self.settings["pinned"] = bool(on)
+            self._save_settings()
 
     def _calibrated(self) -> bool:
         return (CALIB_DIR / "calib.json").exists() and (CALIB_DIR / "templates.npz").exists()
