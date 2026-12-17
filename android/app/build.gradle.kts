@@ -11,8 +11,8 @@ android {
         applicationId = "com.chesslens.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "3.0.1"
+        versionCode = 5
+        versionName = "3.0.2"
     }
     // Un APK por arquitectura: arm64 para teléfonos, x86_64 para el emulador.
     splits { abi { isEnable = true; reset(); include("arm64-v8a", "x86_64"); isUniversalApk = false } }

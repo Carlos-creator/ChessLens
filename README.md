@@ -101,13 +101,13 @@ Copia el mejor modelo como `models/chesslens_best.onnx` para que lo use la app.
 
 La app Android (carpeta `android/`, Kotlin) hace lo mismo que la de PC: captura la pantalla con MediaProjection, lee el tablero de cualquier app de ajedrez, dibuja la flecha, la barra de evaluación y la clasificación en vivo en una capa flotante, y guarda cada partida con su análisis tipo profesor.
 
-**Instalar:** descarga `ChessLens-3.0.0-arm64.apk` desde [Releases](https://github.com/Carlos-creator/ChessLens/releases), ábrelo en el teléfono y permite instalar apps de esa fuente.
+**Instalar:** descarga `ChessLens-3.0.2-arm64.apk` desde [Releases](https://github.com/Carlos-creator/ChessLens/releases), ábrelo en el teléfono y permite instalar apps de esa fuente.
 
 **Usar:**
 1. Elige el motor (Stockfish o Agente RL) y la fuerza, y pulsa **Iniciar overlay**. Activa «Mostrar sobre otras apps» si lo pide.
 2. En la captura de pantalla elige **Pantalla completa** y acepta.
-3. Abre tu app de ajedrez en la posición inicial. En el panel flotante pulsa **◎**, encierra el tablero y pulsa **Listo**.
-4. Pulsa **▶** y juega. **⏯** se une a una partida ya empezada, **⇄** corrige el turno y **📊** abre el análisis.
+3. Abre tu app de ajedrez en la posición inicial. En el panel flotante pulsa **Tablero**, ajusta el recuadro (arrástralo, pellízcalo o usa las esquinas) y confirma con **✓**.
+4. Pulsa **Iniciar** y juega. **Unirme** sigue una partida ya empezada, **Turno** corrige a quién le toca y **Análisis** abre el reporte. Con **—** el panel se reduce a una burbuja.
 
 **Compilar:** requiere JDK 17 y el Android SDK 34. Antes, copia `models/chesslens_best.onnx` a `android/app/src/main/assets/chesslens.onnx` y el binario oficial `stockfish-android-arm64-universal` de Stockfish 19 a `android/app/src/main/jniLibs/arm64-v8a/libstockfish.so` (ninguno va en git por su tamaño).
 

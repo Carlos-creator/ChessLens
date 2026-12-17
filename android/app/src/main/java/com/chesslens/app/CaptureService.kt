@@ -11,6 +11,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
+import android.widget.ImageView
+import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.Typeface
+import android.content.res.ColorStateList
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.hardware.display.DisplayManager
@@ -111,7 +116,7 @@ class CaptureService : Service() {
             setupCapture()
             showPanel()
             store.loadCalibration()?.let { (g, c) -> geometry = g; classifier = c; showOverlay(g) }
-            setStatus(if (classifier == null) "Pulsa ◎ Calibrar con la partida en la posición inicial." else "Listo. Pulsa ▶ para empezar.")
+            setStatus(if (classifier == null) "Abre la partida en la posición inicial y pulsa Tablero." else "Listo. Pulsa Iniciar.")
             running = true
         }
         return START_NOT_STICKY
@@ -178,40 +183,116 @@ class CaptureService : Service() {
 
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
+    private fun rounded(color: Int, radiusDp: Int, stroke: Int? = null) = GradientDrawable().apply {
+        setColor(color); cornerRadius = dp(radiusDp).toFloat()
+        if (stroke != null) setStroke(dp(1), stroke)
+    }
+
+    private fun ripple(bg: GradientDrawable) = RippleDrawable(ColorStateList.valueOf(Color.argb(60, 255, 255, 255)), bg, null)
+
+    /** Botón redondo con ícono y una etiqueta corta debajo. */
+    private fun iconButton(icon: Int, label: String, primary: Boolean = false, action: () -> Unit): Pair<LinearLayout, ImageView> {
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+        val img = ImageView(this).apply {
+            setImageResource(icon)
+            setColorFilter(if (primary) Color.rgb(17, 41, 25) else Color.rgb(232, 234, 237))
+            background = ripple(rounded(if (primary) Color.rgb(129, 201, 149) else Color.rgb(60, 64, 67), 22))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setOnClickListener { action() }
+            contentDescription = label
+        }
+        col.addView(img, LinearLayout.LayoutParams(dp(44), dp(44)))
+        col.addView(TextView(this).apply {
+            text = label; textSize = 10f; setTextColor(Color.rgb(189, 193, 198)); gravity = Gravity.CENTER
+        }, LinearLayout.LayoutParams(dp(54), LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) })
+        return col to img
+    }
+
+    private lateinit var playIcon: ImageView
+    private var bubble: View? = null
+    private var panelParams: WindowManager.LayoutParams? = null
+
     @SuppressLint("ClickableViewAccessibility", "SetTextI18n")
     private fun showPanel() {
-        val box = LinearLayout(this).apply {
+        val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.argb(225, 32, 32, 32)); setPadding(dp(6), dp(4), dp(6), dp(6))
+            background = rounded(Color.argb(238, 32, 33, 36), 20, Color.argb(40, 255, 255, 255))
+            setPadding(dp(12), dp(8), dp(12), dp(12))
+            elevation = dp(8).toFloat()
         }
-        val title = TextView(this).apply { text = "♞ ChessLens  ⠿"; setTextColor(Color.WHITE); textSize = 13f }
-        box.addView(title)
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        fun btn(label: String, action: () -> Unit) = Button(this).apply {
-            text = label; textSize = 12f; minWidth = 0; minimumWidth = 0; setPadding(dp(8), 0, dp(8), 0)
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        header.addView(ImageView(this).apply { setImageResource(R.drawable.ic_drag); setColorFilter(Color.rgb(154, 160, 166)) },
+            LinearLayout.LayoutParams(dp(18), dp(18)))
+        header.addView(TextView(this).apply {
+            text = "ChessLens"; textSize = 14f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; setPadding(dp(6), 0, 0, 0)
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        fun small(icon: Int, desc: String, action: () -> Unit) = ImageView(this).apply {
+            setImageResource(icon); setColorFilter(Color.rgb(189, 193, 198)); contentDescription = desc
+            background = ripple(rounded(Color.TRANSPARENT, 14)); setPadding(dp(6), dp(6), dp(6), dp(6))
             setOnClickListener { action() }
-        }.also { row.addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40))) }
-        btn("◎") { startCalibration() }
-        playBtn = btn("▶") { toggle() }
-        btn("⏯") { join() }
-        btn("⇄") { pipeline?.flipTurn(); setStatus("Turno cambiado a mano.") }
-        btn("📊") { openReport() }
-        btn("✕") { stopSelf() }
-        box.addView(row)
-        statusView = TextView(this).apply { setTextColor(Color.rgb(220, 220, 220)); textSize = 12f; maxWidth = dp(300) }
-        box.addView(statusView)
+        }.also { header.addView(it, LinearLayout.LayoutParams(dp(30), dp(30))) }
+        small(R.drawable.ic_minimize, "Minimizar") { minimize(true) }
+        small(R.drawable.ic_close, "Cerrar") { stopSelf() }
+        card.addView(header)
+
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, dp(6)) }
+        row.addView(iconButton(R.drawable.ic_region, "Tablero") { startCalibration() }.first)
+        val (playCol, play) = iconButton(R.drawable.ic_play, "Iniciar", primary = true) { toggle() }
+        playIcon = play; row.addView(playCol)
+        row.addView(iconButton(R.drawable.ic_join, "Unirme") { join() }.first)
+        row.addView(iconButton(R.drawable.ic_swap, "Turno") { pipeline?.flipTurn(); setStatus("Turno cambiado a mano.") }.first)
+        row.addView(iconButton(R.drawable.ic_chart, "Análisis") { openReport() }.first)
+        card.addView(row)
+        statusView = TextView(this).apply {
+            setTextColor(Color.rgb(232, 234, 237)); textSize = 12f; maxWidth = dp(270)
+            background = rounded(Color.argb(255, 45, 46, 49), 10); setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        card.addView(statusView, LinearLayout.LayoutParams(dp(270), LinearLayout.LayoutParams.WRAP_CONTENT))
+        playBtn = Button(this) // compatibilidad con el resto del servicio (no se muestra)
+
         val p = overlayParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, true)
-            .apply { x = dp(8); y = screenH - dp(260) }
-        var dx = 0f; var dy = 0f
-        title.setOnTouchListener { _, e ->
+            .apply { x = dp(12); y = screenH - dp(230) }
+        panelParams = p
+        dragWith(header, card, p)
+        wm.addView(card, p)
+        panel = card
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun dragWith(handle: View, window: View, p: WindowManager.LayoutParams, onTap: (() -> Unit)? = null) {
+        var dx = 0f; var dy = 0f; var sx = 0f; var sy = 0f
+        handle.setOnTouchListener { _, e ->
             when (e.action) {
-                MotionEvent.ACTION_DOWN -> { dx = p.x - e.rawX; dy = p.y - e.rawY }
-                MotionEvent.ACTION_MOVE -> { p.x = (e.rawX + dx).toInt(); p.y = (e.rawY + dy).toInt(); wm.updateViewLayout(box, p) }
+                MotionEvent.ACTION_DOWN -> { dx = p.x - e.rawX; dy = p.y - e.rawY; sx = e.rawX; sy = e.rawY }
+                MotionEvent.ACTION_MOVE -> { p.x = (e.rawX + dx).toInt(); p.y = (e.rawY + dy).toInt(); runCatching { wm.updateViewLayout(window, p) } }
+                MotionEvent.ACTION_UP -> if (onTap != null && abs(e.rawX - sx) < dp(8) && abs(e.rawY - sy) < dp(8)) onTap()
             }
             true
         }
-        wm.addView(box, p)
-        panel = box
+    }
+
+    /** Panel minimizado: una burbuja pequeña que se puede mover y que al tocarla vuelve a abrir el panel. */
+    private fun minimize(on: Boolean) {
+        if (on) {
+            panel?.visibility = View.GONE
+            val b = TextView(this).apply {
+                text = "♞"; textSize = 22f; gravity = Gravity.CENTER; setTextColor(Color.rgb(17, 41, 25))
+                background = rounded(Color.rgb(129, 201, 149), 26); elevation = dp(6).toFloat()
+            }
+            val pp = panelParams
+            val p = overlayParams(dp(52), dp(52), true).apply { x = pp?.x ?: dp(12); y = pp?.y ?: (screenH - dp(300)) }
+            dragWith(b, b, p) { minimize(false) }
+            wm.addView(b, p); bubble = b
+        } else {
+            bubble?.let { runCatching { wm.removeView(it) } }; bubble = null
+            panel?.visibility = View.VISIBLE
+        }
+    }
+
+    private fun setPlaying(on: Boolean) {
+        if (!::playIcon.isInitialized) return
+        playIcon.setImageResource(if (on) R.drawable.ic_pause else R.drawable.ic_play)
+        ((playIcon.parent as? LinearLayout)?.getChildAt(1) as? TextView)?.text = if (on) "Pausa" else "Iniciar"
     }
 
     private fun setStatus(s: String) = main.post { if (::statusView.isInitialized) statusView.text = s }
@@ -221,19 +302,21 @@ class CaptureService : Service() {
     private fun startCalibration() {
         if (active) toggle()
         lateinit var v: RegionSelectView
-        v = RegionSelectView(this) { r ->
+        val prev = geometry?.let { g -> val m = g.size * 0.04f; RectF(g.x - m, g.y - m, g.x + g.size + m, g.y + g.size + m) }
+        v = RegionSelectView(this, prev) { r ->
             // Pasar del sistema de coordenadas de la vista al de la pantalla capturada.
             val loc = IntArray(2); v.getLocationOnScreen(loc)
             r?.offset(loc[0].toFloat(), loc[1].toFloat())
             main.post { finishRegion(r) }
         }
         selector = v
-        panel?.visibility = View.GONE; overlay?.visibility = View.GONE
+        panel?.visibility = View.GONE; overlay?.visibility = View.GONE; bubble?.visibility = View.GONE
         wm.addView(v, overlayParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, true))
     }
 
     private fun finishRegion(r: RectF?) {
         selector?.let { wm.removeView(it) }; selector = null
+        bubble?.let { runCatching { wm.removeView(it) } }; bubble = null
         if (r == null) { panel?.visibility = View.VISIBLE; overlay?.visibility = View.VISIBLE; return }
         // Esperar un cuadro limpio (sin el selector) antes de capturar.
         val t = System.currentTimeMillis()
@@ -265,7 +348,7 @@ class CaptureService : Service() {
                 if (fen == STARTING_BOARD_FEN) break
                 if (fen.count { it == 'K' } == 1 && fen.count { it == 'k' } == 1 && com.chesslens.vision.backRankPawns(fen) == 0) {
                     val g = BoardGeometry(x0 + loc.first, y0 + loc.second, loc.third, fl)
-                    applyCalibration(g, old, "Tablero reubicado usando las piezas ya aprendidas. Pulsa ⏯ para unirte a la partida.")
+                    applyCalibration(g, old, "Tablero reubicado usando las piezas ya aprendidas. Pulsa Unirme para seguir la partida.")
                     return
                 }
             }
@@ -278,7 +361,7 @@ class CaptureService : Service() {
             append("Calibrado: tablero de ${g.size}px, ${if (flipped) "negras" else "blancas"} abajo.")
             if (clf.dropped > 0) append(" Ojo: ${clf.dropped} casillas no estaban como en la posición inicial; las ignoré.")
             if (check != STARTING_BOARD_FEN) append(" La lectura no calza con la posición inicial: vuelve a calibrar antes de la primera jugada.")
-            else append(" Pulsa ▶.")
+            else append(" Pulsa Iniciar.")
         }
         applyCalibration(g, clf, msg)
     }
@@ -313,11 +396,11 @@ class CaptureService : Service() {
     }
 
     private fun toggle() {
-        if (active) { active = false; main.post { playBtn.text = "▶" }; setStatus("En pausa."); return }
+        if (active) { active = false; main.post { setPlaying(false) }; setStatus("En pausa."); return }
         val g = geometry; val c = classifier
-        if (g == null || c == null) { setStatus("Primero calibra (◎)."); return }
+        if (g == null || c == null) { setStatus("Primero marca el tablero (botón Tablero)."); return }
         active = true
-        playBtn.text = "⏸"
+        setPlaying(true)
         worker = Thread {
             try {
                 if (engine == null) { setStatus("Cargando motor…"); engine = makeEngine() }
@@ -327,7 +410,7 @@ class CaptureService : Service() {
                 setStatus("Mirando el tablero con ${engine!!.name}…")
                 loop()
             } catch (e: Exception) {
-                active = false; main.post { playBtn.text = "▶" }
+                active = false; main.post { setPlaying(false) }
                 setStatus("Error: ${e.message}")
             }
         }.apply { start() }
@@ -414,7 +497,7 @@ class CaptureService : Service() {
             val san = runCatching { res.board.san(best.move) }.getOrDefault(best.move.uci())
             sb.append("Mejor: $san (${best.score.label()})")
         }
-        if (res.board.isGameOver(true)) sb.append("Fin de la partida: ${res.board.result()}. Pulsa 📊.")
+        if (res.board.isGameOver(true)) sb.append("Fin de la partida: ${res.board.result()}. Pulsa Análisis.")
         if (res.status.isNotEmpty()) sb.append("\n").append(res.status)
         setStatus(sb.toString())
         if (gameId == null && res.board.moveStack.isNotEmpty()) gameId = store.newGameId()
@@ -444,7 +527,7 @@ class CaptureService : Service() {
         active = false
         running = false
         pipeline?.currentGame()?.let { saveGame(it, pipeline!!.reviewer.reviews.toList()) }
-        listOfNotNull(overlay, panel, selector).forEach { runCatching { wm.removeView(it) } }
+        listOfNotNull(overlay, panel, selector, bubble).forEach { runCatching { wm.removeView(it) } }
         display?.release(); reader?.close(); projection?.stop()
         engine?.close()
         bgThread.quitSafely()

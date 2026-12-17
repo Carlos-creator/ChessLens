@@ -67,7 +67,7 @@ class MainActivity : Activity() {
         root.addView(stop)
 
         label("Cómo se usa", 17f, true)
-        label("1. Pulsa Iniciar, elige «Pantalla completa» y acepta.\n2. Abre tu app de ajedrez en la posición inicial.\n3. En el panel flotante pulsa ◎ y encierra el tablero.\n4. Pulsa ▶ y juega. ⏯ se une a una partida ya empezada, ⇄ corrige el turno y 📊 abre el análisis.", 14f)
+        label("1. Pulsa Iniciar, elige «Pantalla completa» y acepta.\n2. Abre tu app de ajedrez en la posición inicial.\n3. En el panel flotante pulsa Tablero: ajusta el recuadro (arrástralo o pellízcalo) y confirma con ✓.\n4. Pulsa Iniciar y juega. Unirme sigue una partida ya empezada, Turno corrige a quién le toca y Análisis abre el reporte. Con — minimizas el panel.", 14f)
 
         label("Partidas pasadas", 17f, true)
         history = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

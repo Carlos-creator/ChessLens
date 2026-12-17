@@ -6,13 +6,17 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.Build
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import com.chesslens.core.Move
 import com.chesslens.review.MoveClass
 import com.chesslens.vision.BoardGeometry
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -78,52 +82,144 @@ class BoardOverlayView(context: Context) : View(context) {
     }
 }
 
-/** Selector de región: el usuario arrastra un rectángulo alrededor del tablero. */
+/**
+ * Selector de región: aparece un recuadro cuadrado al centro que se puede mover arrastrando,
+ * agrandar con dos dedos o con los tiradores de las esquinas, y confirmar con ✓.
+ * Los controles quedan lejos de los bordes y se excluyen del gesto de "volver" del sistema.
+ */
 @SuppressLint("ViewConstructor")
-class RegionSelectView(context: Context, private val onDone: (RectF?) -> Unit) : View(context) {
-    private var start: Pair<Float, Float>? = null
-    private var rect: RectF? = null
-    private val dim = Paint().apply { color = Color.argb(110, 0, 0, 0) }
-    private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 200, 0); style = Paint.Style.STROKE; strokeWidth = 6f }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 44f; textAlign = Paint.Align.CENTER }
-    private val btn = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(46, 160, 67) }
-    private val btnRect = RectF()
-    private val cancelRect = RectF()
+class RegionSelectView(context: Context, initial: RectF?, private val onDone: (RectF?) -> Unit) : View(context) {
+    private val d = resources.displayMetrics.density
+    private var rect: RectF? = initial?.let { RectF(it) }
+    private val dim = Paint().apply { color = Color.argb(140, 0, 0, 0) }
+    private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(129, 201, 149); style = Paint.Style.STROKE; strokeWidth = 2.5f * d }
+    private val grid = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(90, 255, 255, 255); strokeWidth = 1f * d }
+    private val handle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(129, 201, 149) }
+    private val handleRing = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = 2f * d }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 14f * d; textAlign = Paint.Align.CENTER }
+    private val pill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(200, 32, 33, 36) }
+    private val okPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(129, 201, 149) }
+    private val noPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(230, 60, 64, 67) }
+    private val okIcon = context.getDrawable(R.drawable.ic_check)!!.mutate().apply { setTint(Color.rgb(17, 41, 25)) }
+    private val noIcon = context.getDrawable(R.drawable.ic_close)!!.mutate()
+    private val okBtn = RectF(); private val noBtn = RectF()
+    private val handleR = 13f * d
+    private val handleInset = 22f * d // los tiradores van hacia adentro del recuadro, lejos del borde de la pantalla
+
+    private enum class Mode { NONE, MOVE, CORNER, PINCH }
+    private var mode = Mode.NONE
+    private var corner = 0
+    private var lastX = 0f; private var lastY = 0f
+    private var grabX = 0f; private var grabY = 0f
+    private val minSide get() = 120f * d
+
+    private val scaler = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean { mode = Mode.PINCH; return true }
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            val r = rect ?: return true
+            val side = (r.width() * detector.scaleFactor).coerceIn(minSide, minOf(width, height).toFloat())
+            val cx = r.centerX(); val cy = r.centerY()
+            r.set(cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2); clamp(r); invalidate(); return true
+        }
+    })
+
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        if (rect == null) {
+            val side = w * 0.86f
+            rect = RectF((w - side) / 2, (h - side) / 2.4f, (w + side) / 2, (h - side) / 2.4f + side)
+        }
+        val by = h - 120f * d; val r = 28f * d
+        okBtn.set(w / 2f + 16 * d, by - r, w / 2f + 16 * d + 2 * r, by + r)
+        noBtn.set(w / 2f - 16 * d - 2 * r, by - r, w / 2f - 16 * d, by + r)
+        updateExclusion()
+    }
+
+    private fun clamp(r: RectF) {
+        if (r.width() > width) r.set(0f, r.top, width.toFloat(), r.top + width)
+        if (r.left < 0) r.offset(-r.left, 0f); if (r.right > width) r.offset(width - r.right, 0f)
+        if (r.top < 0) r.offset(0f, -r.top); if (r.bottom > height) r.offset(0f, height - r.bottom)
+    }
+
+    private fun corners(r: RectF) = listOf(
+        r.left + handleInset to r.top + handleInset, r.right - handleInset to r.top + handleInset,
+        r.left + handleInset to r.bottom - handleInset, r.right - handleInset to r.bottom - handleInset,
+    )
+
+    private fun updateExclusion() {
+        if (Build.VERSION.SDK_INT < 29) return
+        val r = rect ?: return
+        val pad = (handleR * 2.5f).toInt()
+        val rects = corners(r).map { (x, y) -> Rect((x - pad).toInt(), (y - pad).toInt(), (x + pad).toInt(), (y + pad).toInt()) }
+        val edge = (32 * d).toInt()
+        val mid = r.centerY().toInt(); val half = (90 * d).toInt() // el sistema limita la exclusión a ~200dp por borde
+        systemGestureExclusionRects = rects + listOf(Rect(0, mid - half, edge, mid + half), Rect(width - edge, mid - half, width, mid + half))
+    }
 
     override fun onDraw(canvas: Canvas) {
-        val r = rect
-        if (r == null) canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dim) else {
-            canvas.drawRect(0f, 0f, width.toFloat(), r.top, dim)
-            canvas.drawRect(0f, r.bottom, width.toFloat(), height.toFloat(), dim)
-            canvas.drawRect(0f, r.top, r.left, r.bottom, dim)
-            canvas.drawRect(r.right, r.top, width.toFloat(), r.bottom, dim)
-            canvas.drawRect(r, border)
+        val r = rect ?: return
+        val w = width.toFloat(); val h = height.toFloat()
+        canvas.drawRect(0f, 0f, w, r.top, dim); canvas.drawRect(0f, r.bottom, w, h, dim)
+        canvas.drawRect(0f, r.top, r.left, r.bottom, dim); canvas.drawRect(r.right, r.top, w, r.bottom, dim)
+        for (k in 1..7) {
+            val x = r.left + r.width() * k / 8; val y = r.top + r.height() * k / 8
+            canvas.drawLine(x, r.top, x, r.bottom, grid); canvas.drawLine(r.left, y, r.right, y, grid)
         }
-        canvas.drawText("Arrastra un recuadro alrededor del tablero", width / 2f, height * 0.12f, text)
-        val bw = width * 0.36f; val bh = 120f; val y = height * 0.86f
-        btnRect.set(width * 0.55f, y, width * 0.55f + bw, y + bh)
-        cancelRect.set(width * 0.09f, y, width * 0.09f + bw, y + bh)
-        btn.color = Color.rgb(46, 160, 67); canvas.drawRoundRect(btnRect, 24f, 24f, btn)
-        btn.color = Color.rgb(120, 120, 120); canvas.drawRoundRect(cancelRect, 24f, 24f, btn)
-        canvas.drawText("Listo", btnRect.centerX(), btnRect.centerY() + 15f, text)
-        canvas.drawText("Cancelar", cancelRect.centerX(), cancelRect.centerY() + 15f, text)
+        canvas.drawRect(r, border)
+        for ((x, y) in corners(r)) { canvas.drawCircle(x, y, handleR, handle); canvas.drawCircle(x, y, handleR, handleRing) }
+        val msg = "Arrastra o pellizca para ajustar"
+        val tw = text.measureText(msg) + 32 * d
+        val ty = if (r.top > 90 * d) r.top - 36 * d else r.bottom + 36 * d
+        canvas.drawRoundRect(RectF(w / 2 - tw / 2, ty - 22 * d, w / 2 + tw / 2, ty + 14 * d), 18 * d, 18 * d, pill)
+        canvas.drawText(msg, w / 2, ty, text)
+        canvas.drawOval(okBtn, okPaint); canvas.drawOval(noBtn, noPaint)
+        fun icon(dr: android.graphics.drawable.Drawable, b: RectF) {
+            val i = (b.width() * 0.25f).toInt()
+            dr.setBounds(b.left.toInt() + i, b.top.toInt() + i, b.right.toInt() - i, b.bottom.toInt() - i); dr.draw(canvas)
+        }
+        icon(okIcon, okBtn); icon(noIcon, noBtn)
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (e.action == MotionEvent.ACTION_UP && start == null) return true
-        when (e.action) {
+        val r = rect ?: return true
+        scaler.onTouchEvent(e)
+        when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (btnRect.contains(e.x, e.y)) { onDone(rect?.takeIf { it.width() > 80 && it.height() > 80 }); return true }
-                if (cancelRect.contains(e.x, e.y)) { onDone(null); return true }
-                start = e.x to e.y; rect = RectF(e.x, e.y, e.x, e.y)
+                val x = e.x; val y = e.y
+                if (okBtn.contains(x, y)) { onDone(RectF(r)); return true }
+                if (noBtn.contains(x, y)) { onDone(null); return true }
+                val hit = corners(r).indexOfFirst { (cx, cy) -> hypot(cx - x, cy - y) < handleR * 2.6f }
+                mode = when {
+                    hit >= 0 -> {
+                        corner = hit
+                        grabX = (if (hit % 2 == 0) r.left else r.right) - x; grabY = (if (hit < 2) r.top else r.bottom) - y
+                        Mode.CORNER
+                    }
+                    r.contains(x, y) -> Mode.MOVE
+                    else -> Mode.NONE
+                }
+                lastX = x; lastY = y
             }
-            MotionEvent.ACTION_MOVE -> start?.let { (sx, sy) ->
-                rect = RectF(minOf(sx, e.x), minOf(sy, e.y), maxOf(sx, e.x), maxOf(sy, e.y)); invalidate()
+            MotionEvent.ACTION_MOVE -> if (!scaler.isInProgress && e.pointerCount == 1) {
+                val dx = e.x - lastX; val dy = e.y - lastY
+                lastX = e.x; lastY = e.y
+                when (mode) {
+                    Mode.MOVE -> { r.offset(dx, dy); clamp(r) }
+                    Mode.CORNER -> {
+                        // Mantener el recuadro cuadrado: la esquina opuesta queda fija.
+                        val ax = if (corner % 2 == 0) r.right else r.left
+                        val ay = if (corner < 2) r.bottom else r.top
+                        val side = maxOf(abs(e.x + grabX - ax), abs(e.y + grabY - ay)).coerceIn(minSide, minOf(width, height).toFloat())
+                        val left = if (corner % 2 == 0) ax - side else ax
+                        val top = if (corner < 2) ay - side else ay
+                        r.set(left, top, left + side, top + side); clamp(r)
+                    }
+                    else -> {}
+                }
+                invalidate()
             }
-            MotionEvent.ACTION_UP -> start = null
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { mode = Mode.NONE; updateExclusion() }
         }
-        invalidate()
         return true
     }
 }
