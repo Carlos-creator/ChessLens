@@ -68,7 +68,7 @@ class CaptureService : Service() {
     private var screenW = 0
     private var screenH = 0
 
-    @Volatile private var frame: Rgb? = null
+    @Volatile private var frame: ScreenFrame? = null
     @Volatile private var frameTime = 0L
 
     private lateinit var store: Store
@@ -138,17 +138,11 @@ class CaptureService : Service() {
             try {
                 val plane = img.planes[0]
                 val buf = plane.buffer
-                val ps = plane.pixelStride; val rs = plane.rowStride
-                val px = IntArray(screenW * screenH)
-                for (y in 0 until screenH) {
-                    val row = y * rs
-                    for (x in 0 until screenW) {
-                        val o = row + x * ps
-                        px[y * screenW + x] = (0xFF shl 24) or ((buf.get(o).toInt() and 255) shl 16) or
-                            ((buf.get(o + 1).toInt() and 255) shl 8) or (buf.get(o + 2).toInt() and 255)
-                    }
-                }
-                frame = Rgb(screenW, screenH, px); frameTime = System.currentTimeMillis()
+                // Copia en bloque (rápida); solo se convierte a píxeles la zona del tablero cuando se necesita.
+                if (System.currentTimeMillis() - frameTime < 60) return@setOnImageAvailableListener // a lo más ~15 cuadros/s
+                val bytes = ByteArray(buf.remaining())
+                buf.get(bytes)
+                frame = ScreenFrame(screenW, screenH, bytes, plane.rowStride, plane.pixelStride); frameTime = System.currentTimeMillis()
             } finally { img.close() }
         }, bg)
         display = projection!!.createVirtualDisplay("chesslens", screenW, screenH, m.densityDpi,
@@ -174,6 +168,12 @@ class CaptureService : Service() {
         val p = overlayParams(g.size, g.size, false).apply { x = g.x; y = g.y }
         wm.addView(v, p)
         overlay = v
+        // Algunos teléfonos desplazan las ventanas flotantes (barra de estado, recorte de cámara): corregirlo.
+        v.post {
+            val loc = IntArray(2); v.getLocationOnScreen(loc)
+            val dx = loc[0] - g.x; val dy = loc[1] - g.y
+            if ((dx != 0 || dy != 0) && overlay === v) { p.x -= dx; p.y -= dy; runCatching { wm.updateViewLayout(v, p) } }
+        }
     }
 
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
@@ -220,7 +220,13 @@ class CaptureService : Service() {
 
     private fun startCalibration() {
         if (active) toggle()
-        val v = RegionSelectView(this) { r -> main.post { finishRegion(r) } }
+        lateinit var v: RegionSelectView
+        v = RegionSelectView(this) { r ->
+            // Pasar del sistema de coordenadas de la vista al de la pantalla capturada.
+            val loc = IntArray(2); v.getLocationOnScreen(loc)
+            r?.offset(loc[0].toFloat(), loc[1].toFloat())
+            main.post { finishRegion(r) }
+        }
         selector = v
         panel?.visibility = View.GONE; overlay?.visibility = View.GONE
         wm.addView(v, overlayParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, true))
@@ -239,13 +245,13 @@ class CaptureService : Service() {
         }, 400)
     }
 
-    private fun waitFrame(after: Long, timeoutMs: Long = 1500): Rgb? {
+    private fun waitFrame(after: Long, timeoutMs: Long = 1500): ScreenFrame? {
         val end = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < end) { if (frameTime > after) return frame; Thread.sleep(30) }
         return frame
     }
 
-    private fun calibrateIn(f: Rgb, r: RectF) {
+    private fun calibrateIn(f: ScreenFrame, r: RectF) {
         val x0 = r.left.toInt().coerceIn(0, f.width - 1); val y0 = r.top.toInt().coerceIn(0, f.height - 1)
         val w = r.width().toInt().coerceAtMost(f.width - x0); val h = r.height().toInt().coerceAtMost(f.height - y0)
         val area = f.crop(x0, y0, w, h)
@@ -354,7 +360,7 @@ class CaptureService : Service() {
     private fun changed(a: FloatArray?, b: FloatArray): Boolean =
         a == null || (0 until 64).any { k -> (0..2).sumOf { abs(a[k * 3 + it] - b[k * 3 + it]).toDouble() } > 24 }
 
-    private fun boardCrop(f: Rgb, g: BoardGeometry) = f.crop(g.x, g.y, g.size, g.size)
+    private fun boardCrop(f: ScreenFrame, g: BoardGeometry) = f.crop(g.x, g.y, g.size, g.size)
 
     /** Captura limpia: oculta la capa, espera un cuadro nuevo y la vuelve a mostrar. */
     private fun cleanCapture(g: BoardGeometry): Pair<Rgb, Rgb>? {
@@ -443,5 +449,22 @@ class CaptureService : Service() {
         engine?.close()
         bgThread.quitSafely()
         super.onDestroy()
+    }
+}
+
+/** Captura de pantalla cruda (RGBA del ImageReader). */
+class ScreenFrame(val width: Int, val height: Int, val bytes: ByteArray, private val rowStride: Int, private val pixelStride: Int) {
+    fun crop(x: Int, y: Int, w: Int, h: Int): Rgb {
+        val out = IntArray(w * h)
+        for (yy in 0 until h) {
+            val sy = (y + yy).coerceIn(0, height - 1)
+            val row = sy * rowStride
+            for (xx in 0 until w) {
+                val o = row + (x + xx).coerceIn(0, width - 1) * pixelStride
+                out[yy * w + xx] = (0xFF shl 24) or ((bytes[o].toInt() and 255) shl 16) or
+                    ((bytes[o + 1].toInt() and 255) shl 8) or (bytes[o + 2].toInt() and 255)
+            }
+        }
+        return Rgb(w, h, out)
     }
 }
