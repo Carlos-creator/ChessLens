@@ -10,7 +10,7 @@ Hay versión para **PC (Windows)** y para **Android**. El diseño está en [ARCH
 
 ## Instalar en Windows (recomendado)
 
-Descarga **`ChessLens-3.2.0-Setup.exe`** desde [Releases](https://github.com/Carlos-creator/ChessLens/releases) y ábrelo. Trae todo incluido (Stockfish, el agente RL y Python), así que no hay que instalar nada más. Crea un acceso directo en el Escritorio.
+Descarga **`ChessLens-3.2.1-Setup.exe`** desde [Releases](https://github.com/Carlos-creator/ChessLens/releases) y ábrelo. Trae todo incluido (Stockfish, el agente RL y Python), así que no hay que instalar nada más. Crea un acceso directo en el Escritorio.
 
 Al abrir ChessLens por primera vez:
 
