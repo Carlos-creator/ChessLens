@@ -341,6 +341,44 @@ object BoardLocator {
         val cand = best ?: return null
         return if (checkerScore(img.crop(cand.first, cand.second, cand.third, cand.third)) > 0) cand else null
     }
+
+    /**
+     * Busca el tablero en TODA la pantalla (puede ocupar solo una parte) usando los colores de
+     * sus casillas, ya aprendidos al calibrar. Se usa para volver a encontrarlo en plena partida
+     * si la ventana se movió o cambió de tamaño. Devuelve (x, y, lado) o null.
+     */
+    fun locateByColors(img: Rgb, light: FloatArray, dark: FloatArray, tol: Float = 30f): Triple<Int, Int, Int>? {
+        val k = 4
+        val w = img.width / k; val h = img.height / k
+        val col = IntArray(w); val row = IntArray(h)
+        val mask = BooleanArray(w * h)
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = (y * k) * img.width + x * k
+            val c = floatArrayOf(img.r(i).toFloat(), img.g(i).toFloat(), img.b(i).toFloat())
+            if (dist3(c, light) < tol || dist3(c, dark) < tol) { mask[y * w + x] = true; col[x]++; row[y]++ }
+        }
+        fun run(p: IntArray): IntRange? {
+            val mx = p.maxOrNull() ?: return null
+            if (mx < 8) return null
+            var best: IntRange? = null; var start = -1
+            for (i in 0..p.size) {
+                val on = i < p.size && p[i] >= mx * 0.3
+                if (on && start < 0) start = i
+                if (!on && start >= 0) { if (best == null || i - start > best.count()) best = start until i; start = -1 }
+            }
+            return best
+        }
+        val xr = run(col) ?: return null; val yr = run(row) ?: return null
+        val side = max(xr.count(), yr.count())
+        if (side < 24 || abs(xr.count() - yr.count()) > side / 5) return null
+        // afinar con la cuadrícula en la imagen completa
+        val m = k * 6
+        val x0 = max(0, xr.first * k - m); val y0 = max(0, yr.first * k - m)
+        val sideFull = min(min(img.width - x0, img.height - y0), side * k + 2 * m)
+        val fine = locate(img.crop(x0, y0, sideFull, sideFull))
+        return if (fine != null) Triple(x0 + fine.first, y0 + fine.second, fine.third)
+        else Triple(xr.first * k, yr.first * k, side * k).takeIf { checkerScore(img.crop(it.first, it.second, it.third, it.third)) > 0 }
+    }
 }
 
 /** Señales de tablero leído al revés: peones en la 1.ª/8.ª fila o peones blancos "delante" de los negros. */

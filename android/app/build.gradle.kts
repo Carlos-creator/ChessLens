@@ -1,9 +1,10 @@
-﻿plugins {
+plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
 
 android {
+    buildFeatures { buildConfig = true }
     namespace = "com.chesslens.app"
     compileSdk = 34
 
@@ -11,10 +12,10 @@ android {
         applicationId = "com.chesslens.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "3.0.3"
+        versionCode = 7
+        versionName = "3.1.0"
     }
-    // Un APK por arquitectura: arm64 para telÃ©fonos, x86_64 para el emulador.
+    // Un APK por arquitectura: arm64 para telÃƒÂ©fonos, x86_64 para el emulador.
     splits { abi { isEnable = true; reset(); include("arm64-v8a", "x86_64"); isUniversalApk = false } }
 
     signingConfigs {

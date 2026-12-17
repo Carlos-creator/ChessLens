@@ -307,7 +307,10 @@ class CaptureService : Service() {
 
     private val selectorLoc = IntArray(2)
 
+    private var resumeAfterRegion = false
+
     private fun startCalibration() {
+        resumeAfterRegion = active
         if (active) toggle()
         fullFrame = true
         lateinit var v: RegionSelectView
@@ -347,10 +350,13 @@ class CaptureService : Service() {
     }
 
     private fun calibrateIn(f: ScreenFrame, r: RectF) {
-        val x0 = r.left.toInt().coerceIn(0, f.width - 1); val y0 = r.top.toInt().coerceIn(0, f.height - 1)
-        val w = r.width().toInt().coerceAtMost(f.width - x0); val h = r.height().toInt().coerceAtMost(f.height - y0)
+        // Margen alrededor del recuadro: si quedó un poco justo o corrido, el tablero entra igual.
+        val pad = (minOf(r.width(), r.height()) * 0.12f).toInt()
+        val x0 = (r.left.toInt() - pad).coerceIn(0, f.width - 1); val y0 = (r.top.toInt() - pad).coerceIn(0, f.height - 1)
+        val w = (r.width().toInt() + 2 * pad).coerceAtMost(f.width - x0); val h = (r.height().toInt() + 2 * pad).coerceAtMost(f.height - y0)
         val area = f.crop(x0, y0, w, h)
-        val loc = BoardLocator.locate(area) ?: Triple(0, 0, minOf(w, h))
+        val loc = (if (classifier?.bgLight != null) BoardLocator.locateByColors(area, classifier!!.bgLight!!, classifier!!.bgDark!!) else null)
+            ?: BoardLocator.locate(area) ?: Triple(pad, pad, minOf(w, h) - 2 * pad)
         val board = area.crop(loc.first, loc.second, loc.third, loc.third)
         val old = classifier
         // ¿Partida a medias y ya calibrado? Solo reubicar (calibrar de cero aprendería mal las piezas).
@@ -360,7 +366,10 @@ class CaptureService : Service() {
                 if (fen == STARTING_BOARD_FEN) break
                 if (fen.count { it == 'K' } == 1 && fen.count { it == 'k' } == 1 && com.chesslens.vision.backRankPawns(fen) == 0) {
                     val g = BoardGeometry(x0 + loc.first, y0 + loc.second, loc.third, fl)
-                    applyCalibration(g, old, "Tablero reubicado usando las piezas ya aprendidas. Pulsa Unirme para seguir la partida.")
+                    val keep = pipeline != null
+                    applyCalibration(g, old, if (keep) "Tablero reubicado: sigo la misma partida." else
+                        "Tablero reubicado usando las piezas ya aprendidas. Pulsa Unirme para seguir la partida.", keepGame = keep)
+                    if (keep && resumeAfterRegion) main.post { if (!active) toggle() }
                     return
                 }
             }
@@ -378,8 +387,9 @@ class CaptureService : Service() {
         applyCalibration(g, clf, msg)
     }
 
-    private fun applyCalibration(g: BoardGeometry, clf: TemplateClassifier, msg: String) {
-        geometry = g; classifier = clf; pipeline = null
+    private fun applyCalibration(g: BoardGeometry, clf: TemplateClassifier, msg: String, keepGame: Boolean = false) {
+        geometry = g; classifier = clf
+        if (keepGame) pipeline?.setGeometry(g) else pipeline = null
         store.saveCalibration(g, clf)
         main.post { showOverlay(g) }
         setStatus(msg)
@@ -389,23 +399,7 @@ class CaptureService : Service() {
 
     private fun prefs() = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    private fun rlEngine(): Engine {
-        val model = assets.open("chesslens.onnx").use { it.readBytes() }
-        return RlEngine(OrtEvaluator(model))
-    }
-
-    private fun makeEngine(): Engine {
-        if (prefs().getString("engine", "stockfish") == "rl") return rlEngine()
-        val bin = File(applicationInfo.nativeLibraryDir, "libstockfish.so")
-        return try {
-            if (!bin.exists()) error("no hay Stockfish para este procesador")
-            StockfishEngine(bin)
-        } catch (e: Exception) {
-            setStatus("Stockfish no pudo arrancar (${e.message}); uso el Agente RL.")
-            Thread.sleep(1500)
-            rlEngine()
-        }
-    }
+    private fun makeEngine(): Engine = Engines.forApp(this) { setStatus(it); Thread.sleep(1500) }
 
     private fun toggle() {
         if (active) { active = false; engine?.stop(); fullFrame = true; main.post { setPlaying(false) }; setStatus("En pausa."); return }
@@ -521,7 +515,10 @@ class CaptureService : Service() {
             val stale = generation.get() != gen
             val full = prefs().getInt("movetime", 1000)
             // Turno propio: todo el tiempo elegido. Turno del rival: un vistazo corto (solo para clasificar).
-            val ms = when { stale -> 60; myTurn -> full; else -> minOf(full, 350) }
+            val oppArrow = prefs().getBoolean("opp_arrow", false)
+            // Con la flecha del rival encendida, su turno también recibe un análisis útil (sin frenar la detección:
+            // si el rival juega antes, esta búsqueda se corta igual).
+            val ms = when { stale -> 60; myTurn -> full; oppArrow -> minOf(full, 800); else -> minOf(full, 350) }
             val t0 = System.currentTimeMillis()
             val res = try { p.analyse(obs, ms) } catch (e: Exception) { setStatus("Motor: ${e.message}"); return@execute }
             android.util.Log.i("ChessLens", "análisis ${if (myTurn) "propio" else "rival"} ${System.currentTimeMillis() - t0}ms vigente=${generation.get() == gen}")
@@ -534,6 +531,14 @@ class CaptureService : Service() {
         var cleanFp: FloatArray? = null
         while (active) {
             val p = pipeline ?: break
+            run {
+                val now = System.currentTimeMillis()
+                // Tablero perdido (app movida, zoom, rotación) o lecturas imposibles: buscarlo solo.
+                if (((lostSince > 0 && now - lostSince > 1500) || badReads >= 3) && now - lastRelocate > 3000) {
+                    lastRelocate = now
+                    if (relocateAuto(p)) { lostSince = 0L; badReads = 0; baseline = null }
+                }
+            }
             val g = p.geometry
             liveGeometry = g; fullFrame = false
             val f = frame
@@ -557,7 +562,14 @@ class CaptureService : Service() {
             val obs = p.observe(img)
             if (obs != null) android.util.Log.i("ChessLens", "jugada vista: ${obs.board.moveStack.lastOrNull()?.uci()} visión=${obs.visionMs}ms")
             if (p.geometry != g) main.post { overlay?.geometry = p.geometry }
-            if (obs == null) { baseline = null; baselineAt = System.currentTimeMillis() + 120; continue }
+            if (obs != null) {
+                lostSince = if (obs.hidden) (if (lostSince == 0L) System.currentTimeMillis() else lostSince) else 0L
+                badReads = if (obs.status.startsWith("Posición inválida")) badReads + 1 else 0
+            }
+            if (obs == null) {
+                baseline = null; baselineAt = System.currentTimeMillis() + 120
+                continue
+            }
             if (obs.analyse) {
                 showObservation(obs)
                 requestAnalysis(obs)
@@ -570,6 +582,40 @@ class CaptureService : Service() {
     }
 
     @Volatile private var baselineAt = 0L
+    private var lostSince = 0L
+    private var badReads = 0
+    private var lastRelocate = 0L
+
+    /** Vuelve a encontrar el tablero en toda la pantalla con las piezas ya aprendidas. */
+    private fun relocateAuto(p: Pipeline): Boolean {
+        val clf = classifier ?: return false
+        setStatus("Se me perdió el tablero: buscándolo…")
+        fullFrame = true
+        val t = System.currentTimeMillis()
+        main.post { overlay?.visibility = View.INVISIBLE }
+        val f = waitFrame(t + 60, 800)
+        main.post { overlay?.visibility = View.VISIBLE }
+        try {
+            if (f == null || !f.covers(0, f.height)) return false
+            val screen = f.crop(0, 0, f.width, f.height)
+            val loc = (if (clf.bgLight != null && clf.bgDark != null) BoardLocator.locateByColors(screen, clf.bgLight, clf.bgDark) else null) ?: run { setStatus("Se me perdió el tablero: déjalo a la vista."); return false }
+            val board = screen.crop(loc.first, loc.second, loc.third, loc.third)
+            for (fl in listOf(p.geometry.flipped, !p.geometry.flipped)) {
+                val fen = clf.classify(board, fl).placementFen()
+                if (fen.count { it == 'K' } == 1 && fen.count { it == 'k' } == 1 && com.chesslens.vision.backRankPawns(fen) == 0) {
+                    val g = BoardGeometry(loc.first, loc.second, loc.third, fl)
+                    android.util.Log.i("ChessLens", "tablero reubicado ${p.geometry} -> $g")
+                    p.setGeometry(g); geometry = g
+                    store.saveCalibration(g, clf)
+                    main.post { showOverlay(g) }
+                    setStatus("Se me perdió el tablero: lo volví a ubicar y sigo la partida.")
+                    return true
+                }
+            }
+            setStatus("Se me perdió el tablero: déjalo a la vista.")
+            return false
+        } finally { fullFrame = false }
+    }
     private var recheckAt = 0L
 
     /** Apenas se ve la jugada: quitar la flecha vieja y avisar que se está pensando. */
@@ -599,7 +645,9 @@ class CaptureService : Service() {
             val o = overlay ?: return@post
             o.geometry = o.geometry?.withFlipped(res.flipped)
             // La flecha solo se muestra en tu turno; en el del rival, solo la evaluación y la clasificación.
-            o.arrow = an?.lines?.firstOrNull()?.move?.takeIf { an.engine != "terminal" && myTurn }
+            val showOpp = prefs().getBoolean("opp_arrow", false)
+            o.arrow = an?.lines?.firstOrNull()?.move?.takeIf { an.engine != "terminal" && (myTurn || showOpp) }
+            o.arrowIsOpponent = !myTurn
             o.whiteCp = an?.best?.score?.whiteCp()
             if (rv != null) { o.badgeSquare = rv.move.to; o.badgeClass = rv.cls }
             if (res.newGame || an == null) { o.badgeClass = null }
@@ -613,7 +661,9 @@ class CaptureService : Service() {
         if (rv != null) sb.append("${rv.san}: ${rv.cls.label}. ")
         if (best != null && an.engine != "terminal") {
             val san = runCatching { res.board.san(best.move) }.getOrDefault(best.move.uci())
-            if (myTurn) sb.append("Mejor: $san (${best.score.label()})") else sb.append("Turno del rival (${best.score.label()})")
+            if (myTurn) sb.append("Mejor: $san (${best.score.label()})")
+            else if (prefs().getBoolean("opp_arrow", false)) sb.append("Rival, su mejor: $san (${best.score.label()})")
+            else sb.append("Turno del rival (${best.score.label()})")
         }
         if (res.board.isGameOver(true)) sb.append("Fin de la partida: ${res.board.result()}. Pulsa Análisis.")
         if (res.status.isNotEmpty()) sb.append("\n").append(res.status)

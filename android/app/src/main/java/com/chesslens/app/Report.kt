@@ -40,7 +40,7 @@ object Report {
         return sb.toString()
     }
 
-    fun html(id: String, board: Board, reviews: List<MoveReview>): String {
+    fun html(id: String, board: Board, reviews: List<MoveReview>, headers: Map<String, String> = emptyMap()): String {
         val sb = StringBuilder()
         sb.append("""<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Análisis $id</title><style>
@@ -50,7 +50,10 @@ table{border-collapse:collapse;width:100%}td{padding:4px 6px;border-bottom:1px s
 .badge{display:inline-block;min-width:22px;padding:0 4px;border-radius:10px;color:#fff;font-weight:bold;text-align:center;font-size:12px;margin-right:4px}
 .chips{display:flex;flex-wrap:wrap;gap:6px}.chip{background:#2b2a27;border-radius:12px;padding:4px 8px}
 p{line-height:1.4}</style></head><body>""")
-        sb.append("<h1>Análisis de la partida</h1><p>${id.replace('_', ' ')} · Resultado: ${board.result()}</p>")
+        val players = if ((headers["White"] ?: "Blancas") != "Blancas") "${headers["White"]} vs ${headers["Black"]}" else null
+        sb.append("<h1>Análisis de la partida</h1>")
+        if (players != null) sb.append("<p><b>$players</b>${headers["Annotator"]?.let { " · $it" } ?: ""}<br>${headers["Event"] ?: ""} ${headers["Date"]?.take(4) ?: ""}</p>")
+        sb.append("<p>${id.replace('_', ' ')} · Resultado: ${board.result()}</p>")
         sb.append("<h2>Precisión</h2><div class=\"acc\">")
         for ((name, c) in listOf("Blancas" to true, "Negras" to false)) {
             val a = accuracy(reviews, c)

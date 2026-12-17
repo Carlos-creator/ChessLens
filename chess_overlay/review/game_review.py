@@ -28,11 +28,17 @@ class LiveReviewer:
         self._prev_analysis = None
         self._prev_board = None
 
+    def _follows(self, move: chess.Move, board: chess.Board) -> bool:
+        """La jugada parte de la posición analizada antes (si un análisis se saltó, no se clasifica)."""
+        b = self._prev_board.copy(stack=False)
+        b.push(move)
+        return b.board_fen() == board.board_fen()
+
     def on_position(self, board: chess.Board, analysis: Analysis, last_move: chess.Move | None) -> MoveReview | None:
         """Llamar con cada posición nueva. Si se conoce la jugada que llevó aquí, la clasifica."""
         review = None
         if (last_move is not None and self._prev_board is not None and self._prev_analysis is not None
-                and last_move in self._prev_board.legal_moves):
+                and last_move in self._prev_board.legal_moves and self._follows(last_move, board)):
             prev = self.reviews[-1] if self.reviews else None
             review = classify_move(self._prev_board, last_move, self._prev_analysis, analysis, prev, self.book)
             review.comment = comment_for(review, self._prev_board)

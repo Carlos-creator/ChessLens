@@ -34,19 +34,23 @@ class DemoBoardActivity : Activity() {
             val m = board.legalMoves().firstOrNull { it.uci() == u } ?: Move.fromUci(u)
             if (m in board.legalMoves()) { view.last = m; board.push(m) }
         }
+        // --ef scale 0.8 --ef top 0.35: mueve y achica el tablero (para probar la reubicación)
+        i?.let { if (it.hasExtra("scale")) view.scale = it.getFloatExtra("scale", 0.94f); if (it.hasExtra("top")) view.top0 = it.getFloatExtra("top", 0.22f) }
         if (i?.getBooleanExtra("reset", false) == true) { while (board.moveStack.isNotEmpty()) board.pop(); view.last = null }
         view.invalidate()
     }
 
     inner class BoardView(ctx: Context) : View(ctx) {
         var last: Move? = null
+        var scale = 0.94f
+        var top0 = 0.22f
         private val p = Paint(Paint.ANTI_ALIAS_FLAG)
         private val glyph = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT }
 
         override fun onDraw(c: Canvas) {
             c.drawColor(Color.rgb(48, 46, 43))
-            val size = width * 0.94f
-            val x0 = (width - size) / 2; val y0 = height * 0.22f
+            val size = width * scale
+            val x0 = (width - size) / 2; val y0 = height * top0
             val s = size / 8
             glyph.textSize = s * 0.86f
             for (sq in 0..63) {

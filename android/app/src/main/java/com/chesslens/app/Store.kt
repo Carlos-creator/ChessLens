@@ -51,10 +51,20 @@ class Store(private val dir: File) {
         return id
     }
 
-    fun saveGame(id: String, board: Board, reviews: List<MoveReview>) {
-        File(gamesDir, "$id.pgn").writeText(board.pgn(mapOf("Event" to "ChessLens", "Date" to id.take(10).replace('-', '.'),
-            "White" to "Blancas", "Black" to "Negras")))
-        File(gamesDir, "$id.html").writeText(Report.html(id, board, reviews))
+    fun saveGame(id: String, board: Board, reviews: List<MoveReview>, headers: Map<String, String> = emptyMap()) {
+        val h = linkedMapOf("Event" to "ChessLens", "Date" to id.take(10).replace('-', '.'), "White" to "Blancas", "Black" to "Negras")
+        h.putAll(headers.filterKeys { it != "FEN" && it != "SetUp" && it != "Result" })
+        File(gamesDir, "$id.pgn").writeText(board.pgn(h))
+        File(gamesDir, "$id.html").writeText(Report.html(id, board, reviews, h))
+    }
+
+    /** Título legible para el historial: jugadores si los hay, si no la fecha y hora. */
+    fun title(f: File): String {
+        val pgn = File(gamesDir, f.nameWithoutExtension + ".pgn").takeIf { it.exists() }?.readText() ?: ""
+        fun tag(k: String) = Regex("""\[$k "(.*)"\]""").find(pgn)?.groupValues?.get(1)
+        val w = tag("White"); val b = tag("Black")
+        val when_ = f.nameWithoutExtension.replace('_', ' ')
+        return if (w != null && b != null && w != "Blancas") "$w vs $b · ${tag("Date")?.take(4) ?: when_}" else when_
     }
 
     fun games(): List<File> = gamesDir.listFiles { f -> f.name.endsWith(".html") }?.sortedByDescending { it.name } ?: emptyList()

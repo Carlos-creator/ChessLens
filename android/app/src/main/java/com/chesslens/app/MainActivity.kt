@@ -59,6 +59,13 @@ class MainActivity : Activity() {
         strength.setOnCheckedChangeListener { _, id -> prefs().edit().putInt("movetime", opts[id - 10].second).apply() }
         root.addView(strength)
 
+        root.addView(android.widget.CheckBox(this).apply {
+            text = "Mostrar también la mejor jugada del rival (flecha naranja)"
+            setTextColor(Color.WHITE)
+            isChecked = prefs().getBoolean("opp_arrow", false)
+            setOnCheckedChangeListener { _, v -> prefs().edit().putBoolean("opp_arrow", v).apply() }
+        })
+
         val start = Button(this).apply { text = "▶ Iniciar overlay"; textSize = 18f }
         start.setOnClickListener { launch() }
         root.addView(start)
@@ -70,6 +77,11 @@ class MainActivity : Activity() {
         label("1. Pulsa Iniciar, elige «Pantalla completa» y acepta.\n2. Abre tu app de ajedrez en la posición inicial.\n3. En el panel flotante pulsa Tablero: ajusta el recuadro (arrástralo o pellízcalo) y confirma con ✓.\n4. Pulsa Iniciar y juega. Unirme sigue una partida ya empezada, Turno corrige a quién le toca y Análisis abre el reporte. Con — minimizas el panel.", 14f)
 
         label("Partidas pasadas", 17f, true)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        row.addView(Button(this).apply { text = "📥 Importar"; setOnClickListener { importDialog() } }, lp)
+        row.addView(Button(this).apply { text = "⭐ Célebres"; setOnClickListener { famousDialog() } }, lp)
+        root.addView(row)
         history = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(history)
 
@@ -83,10 +95,54 @@ class MainActivity : Activity() {
         val games = store.games()
         if (games.isEmpty()) history.addView(TextView(this).apply { text = "Aún no hay partidas."; setTextColor(Color.GRAY) })
         for (f in games.take(30)) history.addView(Button(this).apply {
-            text = "📊 " + f.nameWithoutExtension.replace('_', ' ')
+            text = "📊 " + store.title(f)
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setOnClickListener { startActivity(Intent(this@MainActivity, ReportActivity::class.java).putExtra("file", f.absolutePath)) }
         })
+    }
+
+    // --- importar partidas (igual que en PC) -------------------------------------------
+
+    private fun importDialog() {
+        val input = android.widget.EditText(this).apply {
+            hint = "PGN, FEN o enlace de Lichess"; minLines = 4; gravity = Gravity.TOP
+        }
+        android.app.AlertDialog.Builder(this).setTitle("Importar partida")
+            .setMessage("Pega un PGN (una o varias partidas), un FEN o un enlace de Lichess. Desde Chess.com: Compartir → PGN y pega el texto.")
+            .setView(input)
+            .setPositiveButton("Analizar") { _, _ -> analyseImported(input.text.toString(), null) }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun famousDialog() {
+        val names = FAMOUS.map { "${it.title} — ${it.white} vs ${it.black} (${it.date.take(4)})" }.toTypedArray()
+        android.app.AlertDialog.Builder(this).setTitle("Partidas célebres")
+            .setItems(names) { _, i -> analyseImported(FAMOUS[i].moves, FAMOUS[i].headers()) }.show()
+    }
+
+    private fun analyseImported(text: String, extra: Map<String, String>?) {
+        val prog = android.app.ProgressDialog(this).apply { setMessage("Preparando…"); setCancelable(false); show() }
+        Thread {
+            try {
+                val games = Importer.parse(text)
+                val engine = Engines.forApp(this)
+                var last: java.io.File? = null
+                try {
+                    for (g in games) {
+                        val revs = Importer.review(engine, g.board, 600) { i, n -> runOnUiThread { prog.setMessage("Analizando jugada $i de $n…") } }
+                        val id = store.newGameId()
+                        store.saveGame(id, g.board, revs, extra ?: g.headers)
+                        last = java.io.File(store.gamesDir, "$id.html")
+                    }
+                } finally { engine.close() }
+                runOnUiThread {
+                    prog.dismiss(); onResume()
+                    last?.let { startActivity(Intent(this, ReportActivity::class.java).putExtra("file", it.absolutePath)) }
+                }
+            } catch (e: Exception) {
+                runOnUiThread { prog.dismiss(); Toast.makeText(this, e.message ?: "No se pudo importar.", Toast.LENGTH_LONG).show() }
+            }
+        }.start()
     }
 
     private fun launch() {

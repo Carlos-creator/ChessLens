@@ -29,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("run", help="overlay en vivo")
     r.add_argument("--engine", default="auto")
     r.add_argument("--movetime", type=int, default=300, help="ms de pensamiento por posición")
-    r.add_argument("--interval", type=int, default=150, help="ms entre capturas")
+    r.add_argument("--interval", type=int, default=50, help="ms entre capturas")
     r.add_argument("--show-in-capture", action="store_true",
                    help="no excluir el overlay de la captura (para grabar con OBS/Zoom)")
 

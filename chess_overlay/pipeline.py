@@ -4,8 +4,10 @@
     -> motor (multipv 2) -> revisor en vivo (clasificación + comentario)
 """
 from __future__ import annotations
+from .paths import DATA_DIR
 
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,7 +40,7 @@ def _back_rank_pawns(placement: str) -> int:
         bad += 1
     return bad
 
-REPORTS_DIR = Path(__file__).resolve().parents[1] / "reports"
+REPORTS_DIR = DATA_DIR / "reports"
 
 
 def report_from_moves(engine: Engine, start: chess.Board, moves: list[chess.Move], movetime_ms: int = 800,
@@ -67,6 +69,20 @@ class FrameResult:
     timings_ms: dict = field(default_factory=dict)
     status: str = ""
     flipped: bool | None = None  # orientación actual (cambia si se detecta el tablero girado)
+    my_turn: bool = True         # False = turno del rival (no se dibuja la flecha)
+
+
+@dataclass
+class Observation:
+    """Lo que se vio en el tablero (rápido, sin motor). `analyse`: hay una posición nueva."""
+    board: chess.Board
+    move: chess.Move | None
+    new_game: bool
+    status: str
+    flipped: bool
+    analyse: bool
+    vision_ms: float = 0.0
+    hidden: bool = False
 
 
 class Pipeline:
@@ -89,6 +105,7 @@ class Pipeline:
         self.game_start: chess.Board | None = None
         self._last_status_hidden = False
         self._join: object = None  # pedido de "unirse a partida en curso": 'auto' o un color
+        self._review_lock = threading.Lock()
 
     def reset(self) -> None:
         self.tracker.reset()
@@ -97,7 +114,17 @@ class Pipeline:
         self.game_start = None
 
     def step(self, board_img: np.ndarray) -> FrameResult | None:
-        """Procesa una captura del tablero. Devuelve None si no hay nada nuevo."""
+        """Visión + motor en una sola llamada (para pruebas y uso simple)."""
+        obs = self.observe(board_img)
+        if obs is None:
+            return None
+        if not obs.analyse:
+            return FrameResult(obs.board, None, None, obs.new_game, {"vision": obs.vision_ms},
+                               status=obs.status, flipped=obs.flipped)
+        return self.analyse(obs, self.movetime_ms)
+
+    def observe(self, board_img: np.ndarray) -> Observation | None:
+        """Lee el tablero y actualiza la partida (sin motor). None si no hay nada nuevo."""
         t0 = time.perf_counter()
         cls = self.classifier.classify(board_img, self.geometry.flipped)
         placement = cls.placement_fen()
@@ -113,7 +140,8 @@ class Pipeline:
                 self._candidate, self._candidate_count = None, 0
                 flip_note = "Tablero girado detectado: ajusté la orientación."
                 log.info(flip_note)
-        t1 = time.perf_counter()
+        vision_ms = (time.perf_counter() - t0) * 1000
+        flipped = self.geometry.flipped
 
         # Sin exactamente un rey por bando no es un tablero: la ventana está tapada, se movió
         # o se cerró. No se toca la partida (no cuenta como jugada ni como partida nueva).
@@ -123,8 +151,10 @@ class Pipeline:
                 return None
             self._last_status_hidden = True
             last = self.tracker.board.copy() if self.tracker.board is not None else chess.Board(None)
-            return FrameResult(last, None, None, False, {"vision": (t1 - t0) * 1000},
-                               status="No veo el tablero en la región: ¿lo tapa otra ventana o se movió?")
+            return Observation(last, None, False, "No veo el tablero en la región: ¿lo tapa otra ventana o se movió?",
+                               flipped, analyse=False, vision_ms=vision_ms, hidden=True)
+        if self._last_status_hidden:
+            self._force = True  # al volver a ver el tablero, redibujar la sugerencia
         self._last_status_hidden = False
 
         # Antirrebote: la misma colocación en N capturas seguidas (evita frames de animación).
@@ -148,6 +178,8 @@ class Pipeline:
             if placement != chess.STARTING_BOARD_FEN:
                 upd = self._try_resume(placement, upd)
         if not upd.changed and not self._force:
+            if upd.status:
+                return Observation(upd.board, None, False, upd.status, flipped, analyse=False, vision_ms=vision_ms)
             return None
         self._force = False
         board, move, new_game = upd.board, upd.move, upd.new_game
@@ -155,21 +187,33 @@ class Pipeline:
             self.reviewer.reset()
             self.game_start = board.root()
         if not board.is_valid():
-            return FrameResult(board, None, None, new_game, {"vision": (t1 - t0) * 1000},
-                               status="Posición inválida (¿pieza mal reconocida?)")
+            return Observation(board, None, new_game, "Posición inválida (¿pieza mal reconocida?)", flipped,
+                               analyse=False, vision_ms=vision_ms)
         status = " ".join(x for x in (flip_note, upd.status) if x)
         self._autosave(board)
+        return Observation(board, move, new_game, status, flipped, analyse=True, vision_ms=vision_ms)
 
+    def analyse(self, obs: Observation, movetime_ms: int, my_turn: bool = True) -> FrameResult:
+        """Motor + clasificación de la jugada que llevó a la posición observada."""
+        board = obs.board
+        t1 = time.perf_counter()
         if board.is_game_over(claim_draw=True):
             analysis = terminal_analysis(board)
         else:
-            analysis = self.engine.analyse(board, self.movetime_ms, multipv=2)
+            analysis = self.engine.analyse(board, movetime_ms, multipv=2)
         t2 = time.perf_counter()
-        review = self.reviewer.on_position(board, analysis, move)
+        with self._review_lock:
+            review = self.reviewer.on_position(board, analysis, obs.move)
         t3 = time.perf_counter()
-        return FrameResult(board, analysis, review, new_game,
-                           {"vision": (t1 - t0) * 1000, "engine": (t2 - t1) * 1000, "review": (t3 - t2) * 1000},
-                           status=status, flipped=self.geometry.flipped)
+        return FrameResult(board, analysis, review, obs.new_game,
+                           {"vision": obs.vision_ms, "engine": (t2 - t1) * 1000, "review": (t3 - t2) * 1000},
+                           status=obs.status, flipped=obs.flipped, my_turn=my_turn)
+
+    def set_geometry(self, geometry: BoardGeometry) -> None:
+        """El tablero se movió: nueva ubicación, misma partida y mismas piezas aprendidas."""
+        self.geometry = geometry
+        self._candidate, self._candidate_count = None, 0
+        self._last_status_hidden = False
 
     def join_now(self, turn: chess.Color | None = None) -> None:
         """Botón "Unirme a partida en curso": toma la posición de la pantalla como punto de

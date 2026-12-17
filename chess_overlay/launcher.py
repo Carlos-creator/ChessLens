@@ -8,6 +8,7 @@
 Se abre con doble clic en "Overlay Ajedrez.bat" o con `python -m chess_overlay gui`.
 """
 from __future__ import annotations
+from .paths import APP_DIR
 
 import json
 import logging
@@ -24,7 +25,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QGroupBox, QH
                                QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox,
                                QVBoxLayout, QWidget)
 
-from .calibration import CALIB_DIR, Calibration, calibrate_area
+from .calibration import CALIB_DIR, Calibration, auto_detect, calibrate_area
 from .overlay import OverlayWindow, Worker
 from . import history
 from .pipeline import report_for_saved
@@ -146,8 +147,14 @@ class Launcher(QWidget):
         lay.addWidget(title)
 
         # Paso 1: región
-        g1 = QGroupBox("1. ¿Dónde está el tablero?")
+        g1 = QGroupBox("1. Abre tu partida en la posición inicial y pulsa Detectar")
         l1 = QVBoxLayout(g1)
+        self.btn_auto = QPushButton("🔍 Detectar tablero automáticamente")
+        self.btn_auto.setToolTip("Busca el tablero en tus pantallas y lo calibra solo")
+        self.btn_auto.setStyleSheet("font-weight: bold; padding: 8px;")
+        self.btn_auto.clicked.connect(self.auto_detect)
+        l1.addWidget(self.btn_auto)
+        l1.addWidget(QLabel("¿No lo encuentra? Márcalo a mano:"))
         row = QHBoxLayout()
         self.monitor_box = QComboBox()
         for i, m in enumerate(_monitors(), start=1):
@@ -163,7 +170,7 @@ class Launcher(QWidget):
         lay.addWidget(g1)
 
         # Paso 2: calibrar
-        g2 = QGroupBox("2. Calibrar (con la posición inicial a la vista)")
+        g2 = QGroupBox("2. Calibrar a mano (solo si marcaste la región)")
         l2 = QVBoxLayout(g2)
         self.btn_calib = QPushButton("Calibrar")
         self.btn_calib.clicked.connect(self.calibrate)
@@ -217,10 +224,16 @@ class Launcher(QWidget):
         self.chk_arrow.setChecked(True)
         self.chk_badge = QCheckBox("Clasificación en vivo")
         self.chk_badge.setChecked(True)
+        self.chk_opp = QCheckBox("Flecha del rival (naranja)")
+        self.chk_opp.setToolTip("Muestra también la mejor jugada del rival en su turno")
+        self.chk_opp.setChecked(bool(self.settings.get("opp_arrow", False)))
+        self.chk_opp.toggled.connect(lambda v: (self.settings.__setitem__("opp_arrow", v), self._save_settings(),
+                                                self._apply_toggles()))
         self.chk_record = QCheckBox("Que el overlay salga en grabaciones (OBS/Zoom)")
         row2 = QHBoxLayout()
         row2.addWidget(self.chk_arrow)
         row2.addWidget(self.chk_badge)
+        row2.addWidget(self.chk_opp)
         l3.addLayout(row2)
         l3.addWidget(self.chk_record)
         self.chk_arrow.toggled.connect(self._apply_toggles)
@@ -286,6 +299,8 @@ class Launcher(QWidget):
         self._refresh()
         if self._calibrated():
             self.status.setText("Listo. Pulsa ▶ Iniciar ANTES de empezar la partida.")
+        else:
+            self.status.setText("Primera vez: abre tu partida en la posición inicial y pulsa 🔍 Detectar.")
 
     # --- estado ----------------------------------------------------------------------
     def _load_settings(self) -> dict:
@@ -309,6 +324,7 @@ class Launcher(QWidget):
         running = self.worker is not None
         self.btn_calib.setEnabled(bool(reg) and not running)
         self.btn_region.setEnabled(not running)
+        self.btn_auto.setText("🔍 Volver a ubicar el tablero" if running else "🔍 Detectar tablero automáticamente")
         self.btn_start.setEnabled(self._calibrated())
         self.btn_start.setText("■ Detener" if running else "▶ Iniciar")
         self.btn_reset.setEnabled(running)
@@ -336,6 +352,44 @@ class Launcher(QWidget):
         self.status.setText("Región guardada. Pulsa Calibrar (la primera vez, con la posición inicial; a mitad de partida solo reubica el tablero).")
         self.show()
         self._refresh()
+
+    def _on_geometry(self, g):
+        m = max(8, g.size // 25)
+        self.settings["region"] = [g.x - m, g.y - m, g.size + 2 * m, g.size + 2 * m]
+        self._save_settings()
+        self._refresh()
+
+    def auto_detect(self):
+        """Detección y calibración en un solo paso (sin marcar la región).
+        En plena partida solo vuelve a ubicar el tablero y sigue la misma partida."""
+        if self.worker is not None:
+            self.status.setText("Buscando el tablero…")
+            self.worker.request_relocate()
+            return
+        mons = _monitors()
+        sel = self.monitor_box.currentData() - 1
+        order = [sel] + [i for i in range(len(mons)) if i != sel]
+        self.status.setText("Buscando el tablero en tus pantallas…")
+        QApplication.processEvents()
+        try:
+            found = auto_detect([mons[i] for i in order])
+        except Exception as exc:
+            log.exception("Detección automática")
+            found = None
+            self.status.setText(f"Error al detectar: {exc}")
+        if found is None:
+            self.status.setText("No encontré un tablero en la posición inicial. Ábrelo bien visible (sin "
+                                "ventanas encima) y vuelve a intentar, o márcalo a mano con Seleccionar región.")
+            return
+        calib, _dbg, k = found
+        g = calib.geometry
+        m = max(8, g.size // 25)
+        self.settings["region"] = [g.x - m, g.y - m, g.size + 2 * m, g.size + 2 * m]
+        self.monitor_box.setCurrentIndex(order[k])
+        self._save_settings()
+        self._refresh()
+        self.status.setText(f"Tablero encontrado en la pantalla {order[k] + 1} ({g.size}px, "
+                            f"{'negras' if g.flipped else 'blancas'} abajo). Pulsa ▶ Iniciar.")
 
     def calibrate(self):
         x, y, w, h = self.settings["region"]
@@ -387,8 +441,10 @@ class Launcher(QWidget):
         self._save_settings()
         calib = Calibration.load()
         self.overlay = OverlayWindow(calib.geometry, exclude_from_capture=not self.chk_record.isChecked())
-        self.worker = Worker(calib, self.engine_box.currentData(), self.movetime.value(), 150)
+        self.worker = Worker(calib, self.engine_box.currentData(), self.movetime.value(), 50)
         self.worker.result.connect(self.overlay.set_result)
+        self.worker.geometry_changed.connect(self.overlay.set_geo)
+        self.worker.geometry_changed.connect(self._on_geometry)
         self.worker.result.connect(self._on_result)
         self.worker.status.connect(self.overlay.set_status)
         self.worker.status.connect(self.status.setText)
@@ -499,7 +555,10 @@ class Launcher(QWidget):
         if self.overlay:
             self.overlay.show_arrow = self.chk_arrow.isChecked()
             self.overlay.show_badge = self.chk_badge.isChecked()
+            self.overlay.show_opp_arrow = self.chk_opp.isChecked()
             self.overlay.update()
+        if self.worker:
+            self.worker.opp_arrow = self.chk_opp.isChecked()
 
     def _on_result(self, res):
         if res.review is not None and res.review.ply <= 2:
@@ -527,7 +586,7 @@ def run_launcher() -> int:
     setup_logging()
     app = QApplication.instance() or QApplication(sys.argv)
     app.setFont(QFont("Segoe UI", 10))
-    icon = pathlib.Path(__file__).resolve().parents[1] / "assets" / "chesslens.ico"
+    icon = APP_DIR / "assets" / "chesslens.ico"
     if icon.exists():
         from PySide6.QtGui import QIcon
         app.setWindowIcon(QIcon(str(icon)))

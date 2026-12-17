@@ -26,12 +26,16 @@ import kotlin.math.sin
 class BoardOverlayView(context: Context) : View(context) {
     var geometry: BoardGeometry? = null
     var arrow: Move? = null
+    /** true = la flecha es la mejor jugada del rival (se dibuja en naranja). */
+    var arrowIsOpponent = false
     var badgeSquare: Int = -1
     var badgeClass: MoveClass? = null
     var whiteCp: Int? = null
     var showArrow = true
 
     private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(170, 46, 160, 67); style = Paint.Style.FILL }
+    private val oppColor = Color.argb(170, 235, 110, 30)
+    private val myColor = Color.argb(170, 46, 160, 67)
     private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
     private val barW = Paint().apply { color = Color.WHITE }
@@ -46,6 +50,7 @@ class BoardOverlayView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         val g = geometry ?: return
+        arrowPaint.color = if (arrowIsOpponent) oppColor else myColor
         val c = width / 8f
         whiteCp?.let { cp ->
             val p = (1.0 / (1.0 + Math.exp(-0.00368208 * cp))).toFloat()

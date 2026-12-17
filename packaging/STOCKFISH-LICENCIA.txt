@@ -1,0 +1,4 @@
+﻿ChessLens incluye Stockfish 19 (https://stockfishchess.org), software libre bajo la licencia
+GNU GPL versión 3. Se distribuye sin modificar. El código fuente está en
+https://github.com/official-stockfish/Stockfish y el texto de la licencia en
+https://www.gnu.org/licenses/gpl-3.0.html

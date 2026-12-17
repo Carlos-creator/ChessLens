@@ -1,6 +1,7 @@
 """Libro de aperturas: usa un libro Polyglot (.bin) si existe en ./books/, y si no, un
 repertorio mínimo incrustado con las aperturas más comunes (suficiente para la demo)."""
 from __future__ import annotations
+from ..paths import APP_DIR
 
 from pathlib import Path
 
@@ -49,7 +50,7 @@ class OpeningBook:
         self.max_ply = max_ply
         self._reader = None
         if polyglot_path is None:
-            books = sorted((Path(__file__).resolve().parents[2] / "books").glob("*.bin"))
+            books = sorted((APP_DIR / "books").glob("*.bin"))
             polyglot_path = books[0] if books else None
         if polyglot_path and Path(polyglot_path).exists():
             self._reader = chess.polyglot.open_reader(str(polyglot_path))

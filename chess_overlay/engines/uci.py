@@ -1,5 +1,6 @@
 """Cualquier motor UCI externo (Stockfish, Lc0, o nuestro propio agente vía uci_server)."""
 from __future__ import annotations
+from ..paths import APP_DIR
 
 import shutil
 import subprocess
@@ -27,15 +28,32 @@ class UciEngine(Engine):
         if options:
             self._engine.configure(options)
         self.name = name or self._engine.id.get("name", "uci")
+        self._running = None
 
     def analyse(self, board: chess.Board, movetime_ms: int = 300, multipv: int = 1) -> Analysis:
         multipv = max(1, min(multipv, board.legal_moves.count()))
-        infos = self._engine.analyse(board, chess.engine.Limit(time=movetime_ms / 1000), multipv=multipv)
-        if isinstance(infos, dict):
-            infos = [infos]
-        lines = [Line(i["pv"][0], i["score"], list(i["pv"])) for i in infos if i.get("pv")]
+        # analysis() en vez de analyse(): así otro hilo puede cortarla con stop().
+        with self._engine.analysis(board, chess.engine.Limit(time=movetime_ms / 1000), multipv=multipv) as an:
+            self._running = an
+            try:
+                an.wait()
+            finally:
+                self._running = None
+            infos = [dict(i) for i in an.multipv]
+        lines = [Line(i["pv"][0], i["score"], list(i["pv"])) for i in infos if i.get("pv") and "score" in i]
+        if not lines:  # cortada antes de la primera línea: una búsqueda mínima
+            info = self._engine.analyse(board, chess.engine.Limit(depth=1))
+            lines = [Line(info["pv"][0], info["score"], list(info["pv"]))]
         depth = infos[0].get("depth") if infos else None
         return Analysis(lines, depth, self.name)
+
+    def stop(self) -> None:
+        an = self._running
+        if an is not None:
+            try:
+                an.stop()
+            except Exception:
+                pass
 
     def close(self) -> None:
         try:
@@ -50,7 +68,7 @@ def find_stockfish() -> str | None:
         found = shutil.which(name)
         if found:
             return found
-    local = Path(__file__).resolve().parents[2] / "engines_bin"
+    local = APP_DIR / "engines_bin"
     if local.is_dir():
         for exe in sorted(local.rglob("stockfish*.exe")) + sorted(local.rglob("stockfish*")):
             if exe.is_file():

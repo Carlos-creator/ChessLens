@@ -62,6 +62,9 @@ class Pipeline(
     @Volatile private var joinRequested = false
     private val reviewLock = Any()
 
+    /** El tablero se movió: nueva ubicación, misma partida y mismas piezas aprendidas. */
+    fun setGeometry(g: BoardGeometry) { geometry = g; candidate = null; candidateCount = 0; hiddenShown = false; force = true }
+
     /** Une la app a una partida en curso. `turn` null = deducir por el resaltado. */
     fun joinNow(turn: Boolean?) { joinRequested = true; joinTurn = turn; force = true }
 

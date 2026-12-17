@@ -3,6 +3,7 @@
 Pon la partida en la POSICIÓN INICIAL y ejecuta `python -m chess_overlay calibrate`.
 """
 from __future__ import annotations
+from .paths import DATA_DIR
 
 import json
 from dataclasses import dataclass
@@ -16,7 +17,7 @@ from .capture import ScreenCapture
 from .geometry import BoardGeometry
 from .vision import TemplateClassifier, locate_board
 
-CALIB_DIR = Path(__file__).resolve().parents[1] / "calibration"
+CALIB_DIR = DATA_DIR / "calibration"
 
 
 @dataclass
@@ -81,6 +82,67 @@ def calibrate_area(x: int, y: int, w: int, h: int) -> tuple[Calibration, Path]:
     debug_path = CALIB_DIR / "debug_grid.png"
     cv2.imwrite(str(debug_path), debug)
     return calib, debug_path
+
+
+def auto_detect(monitors: list[dict]) -> tuple[Calibration, Path, int] | None:
+    """Busca el tablero en las pantallas, sin que el usuario marque nada.
+
+    Prueba cada monitor (en el orden dado). Acepta el hallazgo solo si, ya calibrado, se lee un
+    tablero con un rey por bando (posición inicial o, si ya había calibración, una partida a
+    medias). Devuelve (calibración, imagen de depuración, índice del monitor) o None.
+    """
+    import chess
+    with ScreenCapture() as cap:
+        for i, mon in enumerate(monitors):
+            x, y, w, h = mon["left"], mon["top"], mon["width"], mon["height"]
+            area = cap.grab_region(x, y, w, h)
+            found = locate_board(area)
+            if found is None:
+                continue
+            region = (x + found[0], y + found[1], found[2])
+            calib = _relocate(area, (x, y), region)
+            if calib is None:
+                calib, debug = calibrate_from_image(area, (x, y), region)
+                crop = area[found[1]:found[1] + found[2], found[0]:found[0] + found[2]]
+                if calib.classifier.classify(crop, calib.geometry.flipped).placement_fen() != chess.STARTING_BOARD_FEN:
+                    continue  # no era un tablero en la posición inicial
+            else:
+                crop = area[found[1]:found[1] + found[2], found[0]:found[0] + found[2]]
+                debug = crop.copy()
+            calib.save()
+            debug_path = CALIB_DIR / "debug_grid.png"
+            cv2.imwrite(str(debug_path), debug)
+            return calib, debug_path, i
+    return None
+
+
+def relocate_live(monitors: list[dict], classifier: TemplateClassifier, flipped: bool,
+                  cap=None) -> BoardGeometry | None:
+    """En plena partida: vuelve a encontrar el tablero (si la ventana se movió o cambió de
+    tamaño) usando las piezas ya aprendidas. No recalibra nada. None si no lo encuentra."""
+    own = cap is None
+    cap = cap or ScreenCapture()
+    try:
+        for mon in monitors:
+            x, y, w, h = mon["left"], mon["top"], mon["width"], mon["height"]
+            area = cap.grab_region(x, y, w, h)
+            found = None
+            if classifier.bg_light is not None and classifier.bg_dark is not None:
+                from .vision.locator import locate_by_colors
+                found = locate_by_colors(area, classifier.bg_light, classifier.bg_dark)
+            found = found or locate_board(area)
+            if found is None:
+                continue
+            fx, fy, size = found
+            crop = area[fy:fy + size, fx:fx + size]
+            for fl in (flipped, not flipped):
+                fen = classifier.classify(crop, fl).placement_fen()
+                if fen.count("K") == 1 and fen.count("k") == 1 and not _back_rank_pawns(fen):
+                    return BoardGeometry(x + fx, y + fy, size, fl)
+        return None
+    finally:
+        if own:
+            cap.close()
 
 
 def _relocate(area: np.ndarray, offset: tuple[int, int], region: tuple[int, int, int]) -> Calibration | None:

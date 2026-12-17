@@ -8,6 +8,7 @@ El id es fecha y hora al segundo; si ya existe una carpeta con ese id se agrega 
 (_2, _3…), así que nunca se repite.
 """
 from __future__ import annotations
+from .paths import DATA_DIR
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -16,7 +17,7 @@ from pathlib import Path
 import chess
 import chess.pgn
 
-GAMES_DIR = Path(__file__).resolve().parents[1] / "partidas"
+GAMES_DIR = DATA_DIR / "partidas"
 
 
 def new_game_id(now: datetime | None = None, base: Path | None = None) -> str:

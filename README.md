@@ -8,7 +8,20 @@ Captura la pantalla, reconoce el tablero de **cualquier plataforma** (Lichess, C
 
 Hay versión para **PC (Windows)** y para **Android**. El diseño está en [ARCHITECTURE.md](ARCHITECTURE.md).
 
-## Instalación (Windows, Python 3.12)
+## Instalar en Windows (recomendado)
+
+Descarga **`ChessLens-3.1.0-Setup.exe`** desde [Releases](https://github.com/Carlos-creator/ChessLens/releases) y ábrelo. Trae todo incluido (Stockfish, el agente RL y Python), así que no hay que instalar nada más. Crea un acceso directo en el Escritorio.
+
+Al abrir ChessLens por primera vez:
+
+1. Abre tu partida en la posición inicial y pulsa **🔍 Detectar tablero automáticamente**. Busca el tablero en todas tus pantallas y lo calibra solo.
+2. Pulsa **▶ Iniciar** y juega.
+
+Si en plena partida la ventana se mueve o se tapa, ChessLens vuelve a encontrar el tablero solo y sigue la misma partida. También puedes pulsar **🔍 Volver a ubicar el tablero**.
+
+Tus partidas y la calibración se guardan en `%LOCALAPPDATA%\ChessLens`.
+
+## Instalación desde el código (Windows, Python 3.12)
 
 ```powershell
 python -m venv .venv
@@ -27,9 +40,9 @@ También puedes copiar `stockfish*.exe` en `engines_bin\`.
 
 Haz doble clic en **`Overlay Ajedrez.bat`**. Se abre una ventana con los pasos:
 
-1. **Seleccionar región…**: elige la pantalla y arrastra un recuadro alrededor del tablero. El programa solo mira dentro de ese recuadro, así que el resto de la pantalla no lo distrae.
-2. **Calibrar**: con la posición inicial a la vista. Muestra una miniatura con la cuadrícula para comprobar que calza.
-3. **▶ Iniciar / ■ Detener**: overlay en vivo. Puedes elegir el motor, los milisegundos por jugada, mostrar u ocultar la flecha y la clasificación, y si el overlay debe salir en OBS o Zoom.
+1. **🔍 Detectar tablero automáticamente**: con la posición inicial a la vista, encuentra y calibra el tablero solo. Si no lo encuentra, usa **Seleccionar región…** y **Calibrar** a mano.
+2. **▶ Iniciar / ■ Detener**: overlay en vivo. Puedes elegir el motor, la fuerza, mostrar u ocultar la flecha y la clasificación, la **flecha del rival** (naranja) y si el overlay debe salir en OBS o Zoom.
+3. **Velocidad**: la jugada del rival se detecta en ~0,1 s. El motor piensa aparte y se corta apenas cambia la posición; en el turno del rival hace un análisis corto y guarda el tiempo completo para tu turno. Se mide con `python -m tools.bench_latency`.
 4. **Análisis post-partida**: abre el reporte del profesor en el navegador. Al terminar una partida se abre solo.
 5. **Partidas pasadas**: cada partida se guarda jugada a jugada en `partidas\<fecha_hora>\` con un id que nunca se repite. Elige una de la lista y pulsa **Ver análisis**: si ya existe lo abre, y si no lo genera.
 
@@ -101,13 +114,16 @@ Copia el mejor modelo como `models/chesslens_best.onnx` para que lo use la app.
 
 La app Android (carpeta `android/`, Kotlin) hace lo mismo que la de PC: captura la pantalla con MediaProjection, lee el tablero de cualquier app de ajedrez, dibuja la flecha, la barra de evaluación y la clasificación en vivo en una capa flotante, y guarda cada partida con su análisis tipo profesor.
 
-**Instalar:** descarga `ChessLens-3.0.2-arm64.apk` desde [Releases](https://github.com/Carlos-creator/ChessLens/releases), ábrelo en el teléfono y permite instalar apps de esa fuente.
+**Instalar:** descarga `ChessLens-3.1.0-arm64.apk` desde [Releases](https://github.com/Carlos-creator/ChessLens/releases), ábrelo en el teléfono y permite instalar apps de esa fuente.
 
 **Usar:**
 1. Elige el motor (Stockfish o Agente RL) y la fuerza, y pulsa **Iniciar overlay**. Activa «Mostrar sobre otras apps» si lo pide.
 2. En la captura de pantalla elige **Pantalla completa** y acepta.
 3. Abre tu app de ajedrez en la posición inicial. En el panel flotante pulsa **Tablero**, ajusta el recuadro (arrástralo, pellízcalo o usa las esquinas) y confirma con **✓**.
 4. Pulsa **Iniciar** y juega. **Unirme** sigue una partida ya empezada, **Turno** corrige a quién le toca y **Análisis** abre el reporte. Con **—** el panel se reduce a una burbuja.
+5. Si el tablero se mueve o cambia de tamaño en plena partida, la app lo vuelve a encontrar sola y sigue la misma partida.
+
+En la pantalla principal puedes activar la **flecha del rival** (naranja), **importar** una partida (PGN, FEN o enlace de Lichess) y abrir **partidas célebres** con el análisis del profesor, igual que en PC.
 
 **Compilar:** requiere JDK 17 y el Android SDK 34. Antes, copia `models/chesslens_best.onnx` a `android/app/src/main/assets/chesslens.onnx` y el binario oficial `stockfish-android-arm64-universal` de Stockfish 19 a `android/app/src/main/jniLibs/arm64-v8a/libstockfish.so` (ninguno va en git por su tamaño).
 
@@ -117,6 +133,15 @@ cd android
 ```
 
 Stockfish es software libre bajo licencia GPLv3. El APK incluye el binario oficial sin modificar; su código fuente está en [official-stockfish/Stockfish](https://github.com/official-stockfish/Stockfish).
+
+## Crear el instalador de Windows
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install pyinstaller
+.\packaging\build_windows.ps1
+```
+
+Necesita Inno Setup 6 (`winget install JRSoftware.InnoSetup`). El instalador queda en `build\installer\`.
 
 ## Pruebas
 

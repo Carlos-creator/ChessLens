@@ -64,6 +64,9 @@ class Engine(ABC):
         reply = self.analyse(after, movetime_ms, 1)
         return Line(move, reply.best.score, [move] + reply.best.pv)
 
+    def stop(self) -> None:
+        """Corta la búsqueda en curso (desde otro hilo): devuelve lo encontrado hasta ahí."""
+
     def close(self) -> None:  # pragma: no cover - por defecto nada
         pass
 

@@ -1,6 +1,7 @@
 """El agente RL propio como motor de la app: red ONNX + MCTS, detrás de la misma interfaz
 `Engine` que Stockfish. Solo necesita onnxruntime (no PyTorch)."""
 from __future__ import annotations
+from ..paths import APP_DIR
 
 import time
 from pathlib import Path
@@ -13,7 +14,7 @@ from ..engines.base import Analysis, Engine, Line
 from . import mcts
 from .encoding import encode, masked_policy, value_to_cp
 
-MODELS_DIR = Path(__file__).resolve().parents[2] / "models"
+MODELS_DIR = APP_DIR / "models"
 
 
 def default_model() -> Path | None:

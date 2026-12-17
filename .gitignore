@@ -11,3 +11,5 @@ partidas/
 *.tmp
 models/
 rl_data/
+
+build/

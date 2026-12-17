@@ -120,3 +120,43 @@ def locate_board(img_bgr: np.ndarray, min_size: int = 160) -> tuple[int, int, in
         return None
     _, (x, y, s) = max(scored)
     return _refine(img_bgr, x, y, s)
+
+
+def locate_by_colors(img_bgr: np.ndarray, light: np.ndarray, dark: np.ndarray, tol: float = 30.0
+                     ) -> tuple[int, int, int] | None:
+    """Busca el tablero en una pantalla completa por el color de sus casillas (aprendido al
+    calibrar). Sirve para volver a encontrarlo en plena partida aunque ocupe poco espacio o
+    haya otras cosas en pantalla. Devuelve (x, y, lado) o None."""
+    k = 4
+    small = img_bgr[::k, ::k].astype(np.float32)
+    mask = (np.linalg.norm(small - np.asarray(light, np.float32), axis=2) < tol) | \
+           (np.linalg.norm(small - np.asarray(dark, np.float32), axis=2) < tol)
+
+    def run(p: np.ndarray):
+        if p.max() < 8:
+            return None
+        on = p >= p.max() * 0.3
+        best, start = None, None
+        for i, v in enumerate(list(on) + [False]):
+            if v and start is None:
+                start = i
+            if not v and start is not None:
+                if best is None or i - start > best[1] - best[0]:
+                    best = (start, i)
+                start = None
+        return best
+
+    xr, yr = run(mask.sum(axis=0)), run(mask.sum(axis=1))
+    if xr is None or yr is None:
+        return None
+    side = max(xr[1] - xr[0], yr[1] - yr[0])
+    if side < 24 or abs((xr[1] - xr[0]) - (yr[1] - yr[0])) > side / 5:
+        return None
+    m = k * 6
+    x0, y0 = max(0, xr[0] * k - m), max(0, yr[0] * k - m)
+    crop = img_bgr[y0:y0 + side * k + 2 * m, x0:x0 + side * k + 2 * m]
+    fine = locate_board(crop, min_size=int(side * k * 0.8))
+    if fine is not None:
+        return x0 + fine[0], y0 + fine[1], fine[2]
+    x, y, s = xr[0] * k, yr[0] * k, side * k
+    return (x, y, s) if checker_score(img_bgr[y:y + s, x:x + s]) > 0 else None

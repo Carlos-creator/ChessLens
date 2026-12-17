@@ -190,6 +190,9 @@ class MinimaxEngine(Engine):
             s = chess.engine.Cp(score)
         return chess.engine.PovScore(s, color)
 
+    def stop(self) -> None:
+        self._deadline = 0.0
+
     def analyse(self, board: chess.Board, movetime_ms: int = 300, multipv: int = 1) -> Analysis:
         board = board.copy()
         legal = list(board.legal_moves)

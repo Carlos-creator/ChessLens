@@ -127,6 +127,21 @@ class EmulatorCaptureTest {
         return Rgb(w, h, px)
     }
 
+    /** Pantalla completa del emulador con el tablero movido y achicado en plena partida. */
+    @Test fun findsBoardAnywhereOnScreen() {
+        // colores de las casillas del tablero de prueba (los que aprende la calibración)
+        val start = load("emu_start.raw")
+        val (sx, sy, ss) = BoardLocator.locate(start)!!
+        val clf = TemplateClassifier.calibrate(start.crop(sx, sy, ss, ss), false)
+        val img = load("emu_moved.raw")
+        val t0 = System.currentTimeMillis()
+        val (x, y, s) = BoardLocator.locateByColors(img, clf.bgLight!!, clf.bgDark!!)!!
+        println("locateByColors ${System.currentTimeMillis() - t0} ms -> $x,$y,$s")
+        val fen = clf.classify(img.crop(x, y, s, s), false).placementFen()
+        assertEquals("r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R", fen)
+        assertTrue("x=$x", abs(x - 162) <= 6); assertTrue("y=$y", abs(y - 392) <= 6); assertTrue("s=$s", abs(s - 755) <= 8)
+    }
+
     /** Captura real del emulador: el tablero está en x=20, y=33, lado 1016 dentro de la región. */
     @Test fun locatesAndCalibratesRealCapture() {
         val img = load("emu_start.raw")
