@@ -66,6 +66,26 @@ def main():
             best_file.write_text(json.dumps({"label": f"gen{g}", "elo": new}))
             print(f"gen{g} es la nueva mejor ({new} Elo)", flush=True)
         _run("chess_overlay.rl.progress")
+        _prune(g, a.window)
+
+
+def _prune(g: int, window: int) -> None:
+    """Conserva solo lo necesario para no llenar el disco: la generación actual (de ella parte la
+    siguiente), la mejor y las de la gen0 a la gen4 (la curva original). Borra el resto de modelos
+    y los datos de self-play que ya no entran en la ventana de entrenamiento."""
+    best = json.loads((MODELS / "best.json").read_text()).get("label") if (MODELS / "best.json").exists() else None
+    keep = {f"gen{g}", best} | {f"gen{k}" for k in range(5)}
+    for f in list(MODELS.glob("chesslens_gen*.onnx")) + list((MODELS / "ckpt").glob("gen*.pt")):
+        label = f.stem.replace("chesslens_", "")
+        if label not in keep:
+            f.unlink(missing_ok=True)
+    for d in DATA.glob("sp*"):
+        try:
+            k = int(d.name[2:])
+        except ValueError:
+            continue
+        if k <= g - window:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 if __name__ == "__main__":
