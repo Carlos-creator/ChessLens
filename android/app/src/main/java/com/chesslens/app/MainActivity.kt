@@ -59,6 +59,24 @@ class MainActivity : Activity() {
         strength.setOnCheckedChangeListener { _, id -> prefs().edit().putInt("movetime", opts[id - 10].second).apply() }
         root.addView(strength)
 
+        label("Modo", 17f, true)
+        val mode = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        mode.addView(RadioButton(this).apply { text = "Directo (flecha)"; id = 30; setTextColor(Color.WHITE) })
+        mode.addView(RadioButton(this).apply { text = "Asistente (pistas)"; id = 31; setTextColor(Color.WHITE) })
+        val hintStyle = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        hintStyle.addView(RadioButton(this).apply { text = "Pista: iluminar pieza"; id = 40; setTextColor(Color.WHITE) })
+        hintStyle.addView(RadioButton(this).apply { text = "Encuadrar pieza"; id = 41; setTextColor(Color.WHITE) })
+        mode.check(if (prefs().getString("mode", "direct") == "assist") 31 else 30)
+        hintStyle.check(if (prefs().getString("hint_style", "glow") == "frame") 41 else 40)
+        hintStyle.visibility = if (mode.checkedRadioButtonId == 31) android.view.View.VISIBLE else android.view.View.GONE
+        mode.setOnCheckedChangeListener { _, id ->
+            prefs().edit().putString("mode", if (id == 31) "assist" else "direct").apply()
+            hintStyle.visibility = if (id == 31) android.view.View.VISIBLE else android.view.View.GONE
+            Toast.makeText(this, if (id == 31) "Asistente: pulsa 🔍 Pista en el panel. 1.ª vez marca la pieza, 2.ª muestra la jugada." else "Directo: la flecha muestra la mejor jugada.", Toast.LENGTH_LONG).show()
+        }
+        hintStyle.setOnCheckedChangeListener { _, id -> prefs().edit().putString("hint_style", if (id == 41) "frame" else "glow").apply() }
+        root.addView(mode); root.addView(hintStyle)
+
         root.addView(android.widget.CheckBox(this).apply {
             text = "Mostrar también la mejor jugada del rival (flecha naranja)"
             setTextColor(Color.WHITE)
@@ -82,6 +100,13 @@ class MainActivity : Activity() {
         row.addView(Button(this).apply { text = "📥 Importar"; setOnClickListener { importDialog() } }, lp)
         row.addView(Button(this).apply { text = "⭐ Célebres"; setOnClickListener { famousDialog() } }, lp)
         root.addView(row)
+        root.addView(Button(this).apply {
+            text = "📤 Compartir diagnóstico"
+            setOnClickListener {
+                if (Diag.count(this@MainActivity) == 0) Toast.makeText(this@MainActivity, "Aún no hay diagnósticos: se guardan solos cuando se pierde el tablero.", Toast.LENGTH_LONG).show()
+                runCatching { Diag.share(this@MainActivity) }.onFailure { Toast.makeText(this@MainActivity, "No se pudo compartir: ${it.message}", Toast.LENGTH_LONG).show() }
+            }
+        })
         history = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(history)
 

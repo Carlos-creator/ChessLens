@@ -210,7 +210,7 @@ class CaptureService : Service() {
         col.addView(img, LinearLayout.LayoutParams(dp(44), dp(44)))
         col.addView(TextView(this).apply {
             text = label; textSize = 10f; setTextColor(Color.rgb(189, 193, 198)); gravity = Gravity.CENTER
-        }, LinearLayout.LayoutParams(dp(54), LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) })
+        }, LinearLayout.LayoutParams(dp(if (assist()) 48 else 54), LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) })
         return col to img
     }
 
@@ -245,15 +245,16 @@ class CaptureService : Service() {
         row.addView(iconButton(R.drawable.ic_region, "Tablero") { startCalibration() }.first)
         val (playCol, play) = iconButton(R.drawable.ic_play, "Iniciar", primary = true) { toggle() }
         playIcon = play; row.addView(playCol)
+        if (assist()) row.addView(iconButton(R.drawable.ic_hint, "Pista") { onHint() }.first)
         row.addView(iconButton(R.drawable.ic_join, "Unirme") { join() }.first)
         row.addView(iconButton(R.drawable.ic_swap, "Turno") { pipeline?.flipTurn(); setStatus("Turno cambiado a mano.") }.first)
         row.addView(iconButton(R.drawable.ic_chart, "Análisis") { openReport() }.first)
         card.addView(row)
         statusView = TextView(this).apply {
-            setTextColor(Color.rgb(232, 234, 237)); textSize = 12f; maxWidth = dp(270)
+            setTextColor(Color.rgb(232, 234, 237)); textSize = 12f; maxWidth = dp(panelW())
             background = rounded(Color.argb(255, 45, 46, 49), 10); setPadding(dp(10), dp(6), dp(10), dp(6))
         }
-        card.addView(statusView, LinearLayout.LayoutParams(dp(270), LinearLayout.LayoutParams.WRAP_CONTENT))
+        card.addView(statusView, LinearLayout.LayoutParams(dp(panelW()), LinearLayout.LayoutParams.WRAP_CONTENT))
         playBtn = Button(this) // compatibilidad con el resto del servicio (no se muestra)
 
         val p = overlayParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, true)
@@ -457,8 +458,9 @@ class CaptureService : Service() {
     /** Celdas de pantalla que tapa lo que dibuja la capa (flecha e insignia). */
     @Volatile private var covered: Set<Int> = emptySet()
 
-    private fun coveredCells(g: BoardGeometry, arrow: com.chesslens.core.Move?, badge: Int): Set<Int> {
+    private fun coveredCells(g: BoardGeometry, arrow: com.chesslens.core.Move?, badge: Int, hint: Int = -1): Set<Int> {
         val out = HashSet<Int>()
+        if (hint >= 0) g.cellOf(hint).let { (c, r) -> out.add(r * 8 + c) }
         fun cell(sq: Int) = g.cellOf(sq).let { (c, r) -> r * 8 + c }
         if (badge >= 0) {
             val (c, r) = g.cellOf(badge); out.add(r * 8 + c)
@@ -481,11 +483,20 @@ class CaptureService : Service() {
      * Captura limpia: oculta la capa solo si está dibujando algo, y usa el primer cuadro nuevo.
      * Si la pantalla no cambia, no llegan cuadros nuevos: entonces el último ya está limpio.
      */
+    private fun panelOverBoard(g: BoardGeometry): View? {
+        val v = (panel?.takeIf { it.isShown } ?: bubble?.takeIf { it.isShown }) ?: return null
+        val loc = IntArray(2); v.getLocationOnScreen(loc)
+        val hit = loc[0] < g.x + g.size && loc[0] + v.width > g.x && loc[1] < g.y + g.size && loc[1] + v.height > g.y
+        return if (hit) v else null
+    }
+
     private fun cleanCapture(g: BoardGeometry): Rgb? {
-        val needHide = covered.isNotEmpty()
+        // El panel de ChessLens sale en la captura: si tapa el tablero, esconderlo un instante.
+        val pv = panelOverBoard(g)
+        val needHide = covered.isNotEmpty() || pv != null
         if (needHide) {
             val t = System.currentTimeMillis()
-            main.post { overlay?.visibility = View.INVISIBLE }
+            main.post { overlay?.visibility = View.INVISIBLE; pv?.visibility = View.INVISIBLE }
             val end = t + 250
             while (System.currentTimeMillis() < end && frameTime <= t + 16) Thread.sleep(8)
         }
@@ -494,7 +505,7 @@ class CaptureService : Service() {
             if (!f.covers(g.y, g.size)) return null
             return boardCrop(f, g)
         } finally {
-            if (needHide) main.post { overlay?.visibility = View.VISIBLE }
+            if (needHide) main.post { overlay?.visibility = View.VISIBLE; pv?.visibility = View.VISIBLE }
         }
     }
 
@@ -521,7 +532,7 @@ class CaptureService : Service() {
             val ms = when { stale -> 60; myTurn -> full; oppArrow -> minOf(full, 800); else -> minOf(full, 350) }
             val t0 = System.currentTimeMillis()
             val res = try { p.analyse(obs, ms) } catch (e: Exception) { setStatus("Motor: ${e.message}"); return@execute }
-            android.util.Log.i("ChessLens", "análisis ${if (myTurn) "propio" else "rival"} ${System.currentTimeMillis() - t0}ms vigente=${generation.get() == gen}")
+            Diag.log("análisis ${if (myTurn) "propio" else "rival"} ${System.currentTimeMillis() - t0}ms vigente=${generation.get() == gen}")
             if (generation.get() == gen) show(res, myTurn, System.currentTimeMillis() - t0)
         }
     }
@@ -560,9 +571,10 @@ class CaptureService : Service() {
             val img = cleanCapture(g) ?: continue
             cleanFp = fingerprint(img)
             val obs = p.observe(img)
-            if (obs != null) android.util.Log.i("ChessLens", "jugada vista: ${obs.board.moveStack.lastOrNull()?.uci()} visión=${obs.visionMs}ms")
+            if (obs != null) Diag.log("jugada vista: ${obs.board.moveStack.lastOrNull()?.uci()} visión=${obs.visionMs}ms")
             if (p.geometry != g) main.post { overlay?.geometry = p.geometry }
             if (obs != null) {
+                if (obs.hidden && lostSince == 0L) frame?.let { fr -> if (fr.covers(0, fr.height)) Diag.save(this, "no veo el tablero (lectura: ${p.lastPlacement})", fr.crop(0, 0, fr.width, fr.height), g) else Diag.save(this, "no veo el tablero (lectura: ${p.lastPlacement})", img, null) }
                 lostSince = if (obs.hidden) (if (lostSince == 0L) System.currentTimeMillis() else lostSince) else 0L
                 badReads = if (obs.status.startsWith("Posición inválida")) badReads + 1 else 0
             }
@@ -579,6 +591,32 @@ class CaptureService : Service() {
             }
             baselineAt = System.currentTimeMillis() + 120
         }
+    }
+
+    // --- modo asistente ---------------------------------------------------------------------------
+
+    private fun assist() = prefs().getString("mode", "direct") == "assist"
+    private fun panelW() = if (assist()) 288 else 270
+    @Volatile private var hintLevel = 0
+    private var hintKey = ""
+    @Volatile private var lastRes: FrameResult? = null
+    @Volatile private var lastMyTurn = false
+    private var hintsUsed = 0
+    private var hintsRevealed = 0
+
+    private fun hintHeaders(): Map<String, String> =
+        if (hintsUsed == 0) emptyMap() else mapOf("Pistas" to "$hintsUsed ($hintsRevealed con la jugada completa)")
+
+    /** 1.ª pulsación: marca la pieza; 2.ª: muestra la jugada. Se reinicia al cambiar de turno. */
+    private fun onHint() {
+        val res = lastRes
+        if (!active || res == null || res.analysis == null) { setStatus("La pista sale cuando ChessLens está mirando la partida."); return }
+        if (!lastMyTurn) { setStatus("La pista es para tu turno."); return }
+        if (hintLevel >= 2) return
+        hintLevel++
+        if (hintLevel == 1) hintsUsed++ else hintsRevealed++
+        Diag.log("pista nivel $hintLevel")
+        show(res, true, 0)
     }
 
     @Volatile private var baselineAt = 0L
@@ -598,13 +636,14 @@ class CaptureService : Service() {
         try {
             if (f == null || !f.covers(0, f.height)) return false
             val screen = f.crop(0, 0, f.width, f.height)
-            val loc = (if (clf.bgLight != null && clf.bgDark != null) BoardLocator.locateByColors(screen, clf.bgLight, clf.bgDark) else null) ?: run { setStatus("Se me perdió el tablero: déjalo a la vista."); return false }
+            val loc = (if (clf.bgLight != null && clf.bgDark != null) BoardLocator.locateByColors(screen, clf.bgLight, clf.bgDark) else null)
+                ?: run { Diag.save(this, "no encuentro el tablero en la pantalla", screen, p.geometry); setStatus("Se me perdió el tablero: déjalo a la vista."); return false }
             val board = screen.crop(loc.first, loc.second, loc.third, loc.third)
             for (fl in listOf(p.geometry.flipped, !p.geometry.flipped)) {
                 val fen = clf.classify(board, fl).placementFen()
-                if (fen.count { it == 'K' } == 1 && fen.count { it == 'k' } == 1 && com.chesslens.vision.backRankPawns(fen) == 0) {
+                if (fen.count { it == 'K' } == 1 && fen.count { it == 'k' } == 1 && com.chesslens.vision.backRankPawns(fen) == 0 && p.matchesGame(fen)) {
                     val g = BoardGeometry(loc.first, loc.second, loc.third, fl)
-                    android.util.Log.i("ChessLens", "tablero reubicado ${p.geometry} -> $g")
+                    Diag.log("tablero reubicado ${p.geometry} -> $g")
                     p.setGeometry(g); geometry = g
                     store.saveCalibration(g, clf)
                     main.post { showOverlay(g) }
@@ -612,6 +651,7 @@ class CaptureService : Service() {
                     return true
                 }
             }
+            Diag.save(this, "encontré un tablero en $loc pero no calza con la partida", screen, p.geometry)
             setStatus("Se me perdió el tablero: déjalo a la vista.")
             return false
         } finally { fullFrame = false }
@@ -621,8 +661,10 @@ class CaptureService : Service() {
     /** Apenas se ve la jugada: quitar la flecha vieja y avisar que se está pensando. */
     private fun showObservation(obs: Observation) {
         val myTurn = obs.board.turn == myColor
+        if (obs.newGame) { hintsUsed = 0; hintsRevealed = 0 }
         main.post {
             val o = overlay ?: return@post
+            o.hintSquare = -1
             o.geometry = o.geometry?.withFlipped(obs.flipped)
             o.arrow = null
             if (obs.newGame) o.badgeClass = null
@@ -646,13 +688,22 @@ class CaptureService : Service() {
             o.geometry = o.geometry?.withFlipped(res.flipped)
             // La flecha solo se muestra en tu turno; en el del rival, solo la evaluación y la clasificación.
             val showOpp = prefs().getBoolean("opp_arrow", false)
-            o.arrow = an?.lines?.firstOrNull()?.move?.takeIf { an.engine != "terminal" && (myTurn || showOpp) }
+            val key = res.board.boardFen() + res.board.turn
+            if (key != hintKey) { hintKey = key; hintLevel = 0 }
+            lastRes = res; lastMyTurn = myTurn
+            val best = an?.lines?.firstOrNull()?.move?.takeIf { an.engine != "terminal" }
+            // Modo asistente: en tu turno la flecha sale solo al pedir la 2.ª pista.
+            val mine = myTurn && (!assist() || hintLevel >= 2)
+            o.arrow = best?.takeIf { mine || (!myTurn && showOpp) }
             o.arrowIsOpponent = !myTurn
+            o.hintSquare = if (assist() && myTurn && hintLevel == 1 && best != null) best.from else -1
+            o.hintFrame = prefs().getString("hint_style", "glow") == "frame"
             o.whiteCp = an?.best?.score?.whiteCp()
             if (rv != null) { o.badgeSquare = rv.move.to; o.badgeClass = rv.cls }
             if (res.newGame || an == null) { o.badgeClass = null }
             if (an == null) { o.arrow = null; o.whiteCp = null }
-            covered = coveredCells(o.geometry!!, o.arrow, if (o.badgeClass != null) o.badgeSquare else -1)
+            if (an == null) o.hintSquare = -1
+            covered = coveredCells(o.geometry!!, o.arrow, if (o.badgeClass != null) o.badgeSquare else -1, o.hintSquare)
             o.invalidate()
             baselineAt = System.currentTimeMillis() + 120
         }
@@ -661,7 +712,11 @@ class CaptureService : Service() {
         if (rv != null) sb.append("${rv.san}: ${rv.cls.label}. ")
         if (best != null && an.engine != "terminal") {
             val san = runCatching { res.board.san(best.move) }.getOrDefault(best.move.uci())
-            if (myTurn) sb.append("Mejor: $san (${best.score.label()})")
+            if (myTurn && assist() && hintLevel < 2) sb.append(when (hintLevel) {
+                0 -> "Tu turno (${best.score.label()}). Pulsa Pista si quieres ayuda."
+                else -> "Pista: mueve la pieza marcada. Pulsa Pista otra vez para ver la jugada."
+            })
+            else if (myTurn) sb.append("Mejor: $san (${best.score.label()})")
             else if (prefs().getBoolean("opp_arrow", false)) sb.append("Rival, su mejor: $san (${best.score.label()})")
             else sb.append("Turno del rival (${best.score.label()})")
         }
@@ -674,7 +729,7 @@ class CaptureService : Service() {
 
     private fun saveGame(b: Board, r: List<MoveReview>) {
         val id = gameId ?: store.newGameId()
-        store.saveGame(id, b, r)
+        store.saveGame(id, b, r, hintHeaders())
         gameId = null
     }
 
@@ -683,7 +738,7 @@ class CaptureService : Service() {
         val b = p?.currentGame()
         val file = if (b != null) {
             val id = gameId ?: store.newGameId().also { gameId = it }
-            store.saveGame(id, b, p.reviewsSnapshot()); gameId = id
+            store.saveGame(id, b, p.reviewsSnapshot(), hintHeaders()); gameId = id
             File(store.gamesDir, "$id.html")
         } else store.games().firstOrNull()
         if (file == null) { setStatus("Todavía no hay partidas para analizar."); return }

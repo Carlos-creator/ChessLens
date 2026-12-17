@@ -14,6 +14,37 @@ import com.chesslens.vision.Rgb
 import com.chesslens.vision.TemplateClassifier
 import com.chesslens.vision.backRankPawns
 
+/** Casilla a casilla (64 símbolos, '.' vacía) de una colocación FEN. */
+internal fun expandPlacement(placement: String): String {
+    val sb = StringBuilder(64)
+    for (c in placement) when {
+        c == '/' -> {}
+        c.isDigit() -> repeat(c - '0') { sb.append('.') }
+        else -> sb.append(c)
+    }
+    return sb.toString()
+}
+
+/**
+ * Lectura con un rey de menos o de más (jaque resaltado en rojo, una pieza arrastrada con el dedo,
+ * algo que tapa una casilla): si se parece a la posición actual o a una jugada legal desde ella en
+ * a lo más 2 casillas, se toma esa posición. Así no se "pierde" el tablero por un detalle.
+ */
+internal fun repairPlacement(placement: String, board: Board?): String? {
+    if (board == null) return null
+    val seen = expandPlacement(placement)
+    if (seen.length != 64) return null
+    fun diff(fen: String): Int { val e = expandPlacement(fen); var d = 0; for (i in 0 until 64) if (e[i] != seen[i]) d++; return d }
+    val current = board.boardFen()
+    var best = current; var bestD = diff(current); var tie = false
+    for (m in board.legalMoves()) {
+        board.push(m); val f = board.boardFen(); board.pop()
+        val d = diff(f)
+        if (d < bestD) { best = f; bestD = d; tie = false } else if (d == bestD && f != best) tie = true
+    }
+    return if (bestD <= 2 && !(tie && best != current)) best else null
+}
+
 class FrameResult(
     val board: Board,
     val analysis: Analysis?,
@@ -63,6 +94,15 @@ class Pipeline(
     private val reviewLock = Any()
 
     /** El tablero se movió: nueva ubicación, misma partida y mismas piezas aprendidas. */
+    /** ¿Lo que se ve en esta imagen calza con la partida en curso (o con una jugada desde ella)? */
+    fun matchesGame(placement: String): Boolean {
+        val b = tracker.board ?: return true
+        return repairPlacement(placement, b.copy()) != null || placement == b.boardFen()
+    }
+
+    /** Última colocación leída tal cual (para el diagnóstico). */
+    @Volatile var lastPlacement = ""
+
     fun setGeometry(g: BoardGeometry) { geometry = g; candidate = null; candidateCount = 0; hiddenShown = false; force = true }
 
     /** Une la app a una partida en curso. `turn` null = deducir por el resaltado. */
@@ -79,6 +119,7 @@ class Pipeline(
         val t0 = System.currentTimeMillis()
         var cls = classifier.classify(img, geometry.flipped)
         var placement = cls.placementFen()
+        lastPlacement = placement
         var note = ""
         if (backRankPawns(placement) > 0) {
             val alt = classifier.classify(img, !geometry.flipped)
@@ -91,6 +132,9 @@ class Pipeline(
             }
         }
         val ms = System.currentTimeMillis() - t0
+        if (placement.count { it == 'K' } != 1 || placement.count { it == 'k' } != 1) {
+            repairPlacement(placement, tracker.board?.copy())?.let { placement = it }
+        }
         if (placement.count { it == 'K' } != 1 || placement.count { it == 'k' } != 1) {
             candidate = null; candidateCount = 0
             if (hiddenShown) return null

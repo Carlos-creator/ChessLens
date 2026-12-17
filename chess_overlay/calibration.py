@@ -117,7 +117,7 @@ def auto_detect(monitors: list[dict]) -> tuple[Calibration, Path, int] | None:
 
 
 def relocate_live(monitors: list[dict], classifier: TemplateClassifier, flipped: bool,
-                  cap=None) -> BoardGeometry | None:
+                  cap=None, accept=None) -> BoardGeometry | None:
     """En plena partida: vuelve a encontrar el tablero (si la ventana se movió o cambió de
     tamaño) usando las piezas ya aprendidas. No recalibra nada. None si no lo encuentra."""
     own = cap is None
@@ -138,7 +138,9 @@ def relocate_live(monitors: list[dict], classifier: TemplateClassifier, flipped:
             for fl in (flipped, not flipped):
                 fen = classifier.classify(crop, fl).placement_fen()
                 if fen.count("K") == 1 and fen.count("k") == 1 and not _back_rank_pawns(fen):
-                    return BoardGeometry(x + fx, y + fy, size, fl)
+                    # accept: ¿calza con la partida en curso? (evita saltar a otro tablero o a un falso positivo)
+                    if accept is None or accept(fen):
+                        return BoardGeometry(x + fx, y + fy, size, fl)
         return None
     finally:
         if own:

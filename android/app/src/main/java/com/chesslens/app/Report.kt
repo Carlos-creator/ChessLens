@@ -54,6 +54,7 @@ p{line-height:1.4}</style></head><body>""")
         sb.append("<h1>Análisis de la partida</h1>")
         if (players != null) sb.append("<p><b>$players</b>${headers["Annotator"]?.let { " · $it" } ?: ""}<br>${headers["Event"] ?: ""} ${headers["Date"]?.take(4) ?: ""}</p>")
         sb.append("<p>${id.replace('_', ' ')} · Resultado: ${board.result()}</p>")
+        headers["Pistas"]?.let { sb.append("<p>🔍 Modo asistente: usaste $it pistas.</p>") }
         sb.append("<h2>Precisión</h2><div class=\"acc\">")
         for ((name, c) in listOf("Blancas" to true, "Negras" to false)) {
             val a = accuracy(reviews, c)

@@ -224,6 +224,25 @@ class Launcher(QWidget):
         self.chk_arrow.setChecked(True)
         self.chk_badge = QCheckBox("Clasificación en vivo")
         self.chk_badge.setChecked(True)
+        self.mode_box = QComboBox()
+        self.mode_box.addItem("Modo directo (flecha)", "direct")
+        self.mode_box.addItem("Modo asistente (🔍 pistas)", "assist")
+        self.mode_box.setToolTip("Asistente: sin flecha; el botón 🔍 Pista marca la pieza y, si lo pulsas de nuevo, la jugada")
+        self.mode_box.setCurrentIndex(1 if self.settings.get("mode") == "assist" else 0)
+        self.hint_box = QComboBox()
+        self.hint_box.addItem("Pista: iluminar pieza", "glow")
+        self.hint_box.addItem("Pista: encuadrar pieza", "frame")
+        self.hint_box.setCurrentIndex(1 if self.settings.get("hint_style") == "frame" else 0)
+        self.hint_box.setVisible(self.mode_box.currentData() == "assist")
+
+        def _mode_changed(*_):
+            self.settings["mode"] = self.mode_box.currentData()
+            self.settings["hint_style"] = self.hint_box.currentData()
+            self.hint_box.setVisible(self.mode_box.currentData() == "assist")
+            self._save_settings()
+            self._apply_toggles()
+        self.mode_box.currentIndexChanged.connect(_mode_changed)
+        self.hint_box.currentIndexChanged.connect(_mode_changed)
         self.chk_opp = QCheckBox("Flecha del rival (naranja)")
         self.chk_opp.setToolTip("Muestra también la mejor jugada del rival en su turno")
         self.chk_opp.setChecked(bool(self.settings.get("opp_arrow", False)))
@@ -234,7 +253,12 @@ class Launcher(QWidget):
         row2.addWidget(self.chk_arrow)
         row2.addWidget(self.chk_badge)
         row2.addWidget(self.chk_opp)
+        row_mode = QHBoxLayout()
+        row_mode.addWidget(self.mode_box)
+        row_mode.addWidget(self.hint_box)
+        row_mode.addStretch(1)
         l3.addLayout(row2)
+        l3.addLayout(row_mode)
         l3.addWidget(self.chk_record)
         self.chk_arrow.toggled.connect(self._apply_toggles)
         self.chk_badge.toggled.connect(self._apply_toggles)
@@ -285,8 +309,12 @@ class Launcher(QWidget):
         btn_famous = QPushButton("⭐ Partidas célebres…")
         btn_famous.setToolTip("Morphy, Anderssen, Fischer, Kasparov, Carlsen…")
         btn_famous.clicked.connect(self.import_famous)
+        btn_diag = QPushButton("📤 Diagnóstico")
+        btn_diag.setToolTip("Junta las capturas guardadas cuando se perdió el tablero en un .zip en el Escritorio")
+        btn_diag.clicked.connect(self.share_diagnostic)
         row5.addWidget(btn_import)
         row5.addWidget(btn_famous)
+        row5.addWidget(btn_diag)
         l4.addLayout(row5)
         lay.addWidget(g4)
 
@@ -449,6 +477,7 @@ class Launcher(QWidget):
         self.worker.status.connect(self.overlay.set_status)
         self.worker.status.connect(self.status.setText)
         self.worker.report_ready.connect(self._on_report)
+        self.overlay.on_hint = self.worker.add_hint
         self.worker.report_failed.connect(lambda msg: QMessageBox.information(self, "Análisis post-partida", msg))
         self._apply_toggles()
         self.overlay.show()
@@ -537,6 +566,16 @@ class Launcher(QWidget):
             return
         self._add_and_analyse(games)
 
+    def share_diagnostic(self):
+        from .diagnostics import make_zip
+        z = make_zip()
+        if z is None:
+            QMessageBox.information(self, "Diagnóstico", "Aún no hay diagnósticos. Se guardan solos cuando se pierde el tablero.")
+            return
+        QMessageBox.information(self, "Diagnóstico", f"Listo: {z}\nEnvíalo para revisar qué pasó.")
+        import os
+        os.startfile(z.parent)
+
     def import_famous(self):
         from PySide6.QtWidgets import QInputDialog
         from .famous import FAMOUS
@@ -556,6 +595,7 @@ class Launcher(QWidget):
             self.overlay.show_arrow = self.chk_arrow.isChecked()
             self.overlay.show_badge = self.chk_badge.isChecked()
             self.overlay.show_opp_arrow = self.chk_opp.isChecked()
+            self.overlay.set_assist(self.mode_box.currentData() == "assist", self.hint_box.currentData() == "frame")
             self.overlay.update()
         if self.worker:
             self.worker.opp_arrow = self.chk_opp.isChecked()

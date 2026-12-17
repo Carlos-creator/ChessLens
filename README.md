@@ -10,14 +10,18 @@ Hay versión para **PC (Windows)** y para **Android**. El diseño está en [ARCH
 
 ## Instalar en Windows (recomendado)
 
-Descarga **`ChessLens-3.1.0-Setup.exe`** desde [Releases](https://github.com/Carlos-creator/ChessLens/releases) y ábrelo. Trae todo incluido (Stockfish, el agente RL y Python), así que no hay que instalar nada más. Crea un acceso directo en el Escritorio.
+Descarga **`ChessLens-3.2.0-Setup.exe`** desde [Releases](https://github.com/Carlos-creator/ChessLens/releases) y ábrelo. Trae todo incluido (Stockfish, el agente RL y Python), así que no hay que instalar nada más. Crea un acceso directo en el Escritorio.
 
 Al abrir ChessLens por primera vez:
 
 1. Abre tu partida en la posición inicial y pulsa **🔍 Detectar tablero automáticamente**. Busca el tablero en todas tus pantallas y lo calibra solo.
 2. Pulsa **▶ Iniciar** y juega.
 
-Si en plena partida la ventana se mueve o se tapa, ChessLens vuelve a encontrar el tablero solo y sigue la misma partida. También puedes pulsar **🔍 Volver a ubicar el tablero**.
+Si en plena partida la ventana se mueve o se tapa, ChessLens vuelve a encontrar el tablero solo y sigue la misma partida.
+
+**Modo asistente:** en vez de la flecha, pide pistas con el botón **🔍 Pista** junto al tablero. La 1.ª vez marca la pieza que conviene mover (iluminada o encuadrada, a tu gusto) y la 2.ª muestra la jugada completa. Tus jugadas se siguen clasificando en vivo, y el análisis post-partida dice cuántas pistas usaste. Está en PC y en Android.
+
+**Si se pierde el tablero:** ChessLens guarda solo una captura de diagnóstico. Con **📤 Diagnóstico** (PC) o **Compartir diagnóstico** (Android) la puedes enviar para revisar qué pasó. También puedes pulsar **🔍 Volver a ubicar el tablero**.
 
 Tus partidas y la calibración se guardan en `%LOCALAPPDATA%\ChessLens`.
 
@@ -114,7 +118,7 @@ Copia el mejor modelo como `models/chesslens_best.onnx` para que lo use la app.
 
 La app Android (carpeta `android/`, Kotlin) hace lo mismo que la de PC: captura la pantalla con MediaProjection, lee el tablero de cualquier app de ajedrez, dibuja la flecha, la barra de evaluación y la clasificación en vivo en una capa flotante, y guarda cada partida con su análisis tipo profesor.
 
-**Instalar:** descarga `ChessLens-3.1.0-arm64.apk` desde [Releases](https://github.com/Carlos-creator/ChessLens/releases), ábrelo en el teléfono y permite instalar apps de esa fuente.
+**Instalar:** descarga `ChessLens-3.2.0-arm64.apk` desde [Releases](https://github.com/Carlos-creator/ChessLens/releases), ábrelo en el teléfono y permite instalar apps de esa fuente.
 
 **Usar:**
 1. Elige el motor (Stockfish o Agente RL) y la fuerza, y pulsa **Iniciar overlay**. Activa «Mostrar sobre otras apps» si lo pide.

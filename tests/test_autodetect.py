@@ -89,3 +89,19 @@ def test_relocate_mid_game_keeps_the_game(tmp_path, monkeypatch):
     obs = pipe.observe(moved[new.y:new.y + new.size, new.x:new.x + new.size])
     assert obs.board.board_fen() == board.board_fen()
     assert len(obs.board.move_stack) == 5 and pipe.game_id == gid  # misma partida, sigue en el historial
+
+import chess
+from chess_overlay.pipeline import repair_placement
+
+
+def test_repair_king_in_check_misread():
+    b = chess.Board()
+    for u in ("e2e4", "f7f5", "d1h5"):
+        b.push_uci(u)
+    seen = b.board_fen().replace("rnbqkbnr", "rnbq1bnr")
+    assert repair_placement(seen, b) == b.board_fen()
+
+
+def test_repair_does_not_force_unrelated():
+    b = chess.Board()
+    assert repair_placement("8/8/8/8/8/8/8/8", b) is None

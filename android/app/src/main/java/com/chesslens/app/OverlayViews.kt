@@ -29,6 +29,9 @@ class BoardOverlayView(context: Context) : View(context) {
     /** true = la flecha es la mejor jugada del rival (se dibuja en naranja). */
     var arrowIsOpponent = false
     var badgeSquare: Int = -1
+    /** Modo asistente: casilla de la pieza que conviene mover (-1 = ninguna) y cómo marcarla. */
+    var hintSquare: Int = -1
+    var hintFrame = false
     var badgeClass: MoveClass? = null
     var whiteCp: Int? = null
     var showArrow = true
@@ -40,6 +43,9 @@ class BoardOverlayView(context: Context) : View(context) {
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
     private val barW = Paint().apply { color = Color.WHITE }
     private val barB = Paint().apply { color = Color.rgb(40, 40, 40) }
+
+    private val hintGlow = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val hintBox = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 202, 40); style = Paint.Style.STROKE }
 
     private fun center(sq: Int): Pair<Float, Float> {
         val g = geometry!!
@@ -73,6 +79,19 @@ class BoardOverlayView(context: Context) : View(context) {
                 pt(len - head, head / 2), pt(len - head, shaft / 2), pt(c * 0.2f, shaft / 2))
             path.moveTo(pts[0][0], pts[0][1]); for (q in pts.drop(1)) path.lineTo(q[0], q[1]); path.close()
             canvas.drawPath(path, arrowPaint)
+        }
+        if (hintSquare >= 0) {
+            val (x, y) = center(hintSquare)
+            if (hintFrame) {
+                hintBox.strokeWidth = c * 0.08f
+                val m = c * 0.06f
+                canvas.drawRoundRect(x - c / 2 + m, y - c / 2 + m, x + c / 2 - m, y + c / 2 - m, c * 0.1f, c * 0.1f, hintBox)
+            } else {
+                hintGlow.shader = android.graphics.RadialGradient(x, y, c * 0.7f,
+                    intArrayOf(Color.argb(200, 255, 214, 64), Color.argb(130, 255, 214, 64), Color.argb(0, 255, 214, 64)),
+                    floatArrayOf(0f, 0.55f, 1f), android.graphics.Shader.TileMode.CLAMP)
+                canvas.drawCircle(x, y, c * 0.7f, hintGlow)
+            }
         }
         val cls = badgeClass
         if (cls != null && badgeSquare >= 0) {

@@ -79,6 +79,14 @@ def _move_list(review: GameReview) -> str:
             f"<div class='side'>Negras</div><div class='chips'>{chips(chess.BLACK)}</div></div></div>")
 
 
+def _hints_line(review) -> str:
+    h = getattr(review, "hints", None)
+    if not h or not h.get("pistas"):
+        return ""
+    return (f"<p>🔍 Modo asistente: usaste <b>{h['pistas']}</b> pistas "
+            f"({h.get('reveladas', 0)} con la jugada completa).</p>")
+
+
 def render_html(review: GameReview, title: str = "Análisis de la partida") -> str:
     W, B = chess.WHITE, chess.BLACK
     cw, cb = review.counts(W), review.counts(B)
@@ -131,7 +139,7 @@ table{{border-collapse:collapse;width:100%}} td{{padding:5px 8px;border-bottom:1
 .side{{color:#9a9894;font-size:13px}} .chips{{display:flex;flex-wrap:wrap;gap:6px 18px}}
 .chip{{display:flex;align-items:center;gap:6px}} .chip span{{font-weight:600}}
 </style></head><body>
-<h1>{html.escape(title)}</h1><div class="muted">Generado {datetime.now():%Y-%m-%d %H:%M} · {len(review.reviews)} jugadas</div>
+<h1>{html.escape(title)}</h1><div class="muted">Generado {datetime.now():%Y-%m-%d %H:%M} · {len(review.reviews)} jugadas</div>{_hints_line(review)}
 <h2>Precisión</h2><div class="acc"><div>Blancas<b>{review.accuracy(W):.1f}</b></div><div>Negras<b>{review.accuracy(B):.1f}</b></div></div>
 <h2>Gráfica de evaluación</h2>{_eval_graph(review)}
 <h2>Clasificación de jugadas</h2><table><tr><th>Blancas</th><th></th><th>Negras</th></tr>{rows}</table>

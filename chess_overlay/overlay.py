@@ -14,9 +14,11 @@ import time
 
 import chess
 from PySide6.QtCore import QPointF, QRectF, Qt, QThread, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import (QBrush, QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QPolygonF,
+                           QRadialGradient)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QLabel, QPushButton, QVBoxLayout, QWidget)
 
+from .diagnostics import save_diagnostic
 from .calibration import Calibration
 from .capture import ScreenCapture
 from .engines import make_engine
@@ -70,6 +72,15 @@ class Worker(QThread):
             self.report_failed.emit("Todavía no hay jugadas registradas. Juega al menos una jugada "
                                     "con el overlay iniciado.")
 
+    def add_hint(self, level: int):
+        """Modo asistente: cuenta la pista en la partida actual (para el análisis)."""
+        pipe = getattr(self, "pipe", None)
+        if pipe is not None:
+            try:
+                pipe.add_hint(level)
+            except Exception:
+                log.exception("Contar pista")
+
     def request_flip(self):
         self._want_flip = True
 
@@ -86,11 +97,12 @@ class Worker(QThread):
         # primero la pantalla donde estaba el tablero
         mons.sort(key=lambda m: not (m["left"] <= g.x < m["left"] + m["width"] and m["top"] <= g.y < m["top"] + m["height"]))
         try:
-            new = relocate_live(mons, pipe.classifier, g.flipped)
+            new = relocate_live(mons, pipe.classifier, g.flipped, accept=pipe.matches_game)
         except Exception:
             log.exception("Reubicar tablero")
             new = None
         if new is None:
+            save_diagnostic(f"{why} no lo encontré (lectura: {getattr(pipe, 'last_placement', '')})", mons, g)
             self.status.emit(f"{why} No lo encuentro: deja el tablero a la vista.")
             return False
         log.info("Tablero reubicado (%s): %s -> %s", why, g, new)
@@ -167,7 +179,7 @@ class Worker(QThread):
         engine = make_engine(self.engine_spec)
         self.status.emit(f"Motor: {engine.name}")
         g = self.calib.geometry
-        pipe = Pipeline(self.calib.classifier, g, engine, self.movetime_ms, stable_frames=2)
+        pipe = self.pipe = Pipeline(self.calib.classifier, g, engine, self.movetime_ms, stable_frames=2)
         cap = ScreenCapture()
         self._cv = threading.Condition()
         self._job, self._gen, self._reported = None, 0, False
@@ -213,6 +225,8 @@ class Worker(QThread):
                         self.status.emit(f"Error: {exc}")
                         obs = None
                     if obs is not None:
+                        if obs.hidden and not lost_since:
+                            save_diagnostic(f"no veo el tablero (lectura: {getattr(pipe, 'last_placement', '')})", None, pipe.geometry)
                         lost_since = (lost_since or t) if obs.hidden else None
                         bad_reads = bad_reads + 1 if obs.status.startswith("Posición inválida") else 0
                         if obs.new_game:
@@ -257,6 +271,13 @@ class OverlayWindow(QWidget):
         self.show_opp_arrow = False
         self.show_badge = True
         self.last_analysis = None
+        # Modo asistente: sin flecha en tu turno; botón 🔍 Pista (1.ª: pieza, 2.ª: jugada).
+        self.assist = False
+        self.hint_frame = False
+        self.hint_level = 0
+        self._hint_key = None
+        self.on_hint = None  # callback(nivel) para contar las pistas
+        self.hint_btn = HintButton(self)
 
     def set_geo(self, geo: BoardGeometry):
         """El tablero cambió de lugar o tamaño: mover la capa encima."""
@@ -265,10 +286,40 @@ class OverlayWindow(QWidget):
         self.board_rect = QRectF(BAR_W + 4, 0, s, s)
         self.setGeometry(int(geo.x * self.scale - BAR_W - 4), int(geo.y * self.scale), int(s + BAR_W + 4),
                          int(s + PANEL_H))
+        self.hint_btn.place()
         self.update()
+
+    def set_assist(self, on: bool, frame: bool):
+        self.assist, self.hint_frame = on, frame
+        self.hint_btn.setVisible(on and self.isVisible())
+        self.hint_btn.place()
+        self.update()
+
+    def request_hint(self):
+        res = self.res
+        an = (res.analysis if res else None) or self.last_analysis
+        if res is None or an is None or not an.best.move:
+            self.set_status("La pista sale cuando ChessLens ya está mirando la partida.")
+            return
+        if not res.my_turn:
+            self.set_status("La pista es para tu turno.")
+            return
+        if self.hint_level >= 2:
+            return
+        self.hint_level += 1
+        if self.on_hint:
+            self.on_hint(self.hint_level)
+        self.update()
+
+    def hideEvent(self, e):
+        self.hint_btn.hide()
+        super().hideEvent(e)
 
     def showEvent(self, e):
         super().showEvent(e)
+        if self.assist:
+            self.hint_btn.place()
+            self.hint_btn.show()
         if self.exclude and sys.platform == "win32":
             ok = ctypes.windll.user32.SetWindowDisplayAffinity(int(self.winId()), WDA_EXCLUDEFROMCAPTURE)
             if not ok:
@@ -279,6 +330,9 @@ class OverlayWindow(QWidget):
             self.last_analysis = res.analysis
         elif res.new_game:
             self.last_analysis = None
+        key = (res.board.board_fen(), res.board.turn)
+        if key != self._hint_key:
+            self._hint_key, self.hint_level = key, 0
         self.res = res
         if res.status:
             self.status = res.status
@@ -317,6 +371,24 @@ class OverlayWindow(QWidget):
         p.setBrush(QBrush(color))
         p.drawPolygon(poly)
 
+    def _hint(self, p: QPainter, sq: chess.Square):
+        r = self._square_rect(sq)
+        if self.hint_frame:
+            w = r.width() * 0.08
+            p.setPen(QPen(QColor(255, 202, 40), w))
+            p.setBrush(Qt.NoBrush)
+            m = r.width() * 0.06
+            p.drawRoundedRect(r.adjusted(m, m, -m, -m), r.width() * 0.1, r.width() * 0.1)
+        else:
+            c = r.center()
+            g = QRadialGradient(c, r.width() * 0.7)
+            g.setColorAt(0.0, QColor(255, 214, 64, 200))
+            g.setColorAt(0.55, QColor(255, 214, 64, 130))
+            g.setColorAt(1.0, QColor(255, 214, 64, 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(g))
+            p.drawEllipse(c, r.width() * 0.7, r.width() * 0.7)
+
     def _badge(self, p: QPainter, review):
         r = self._square_rect(review.move.to_square)
         d = r.width() * 0.42
@@ -345,10 +417,15 @@ class OverlayWindow(QWidget):
                 p.fillRect(QRectF(0, 0, BAR_W, white_h), QColor(240, 240, 240, 230))
             else:
                 p.fillRect(QRectF(0, h - white_h, BAR_W, white_h), QColor(240, 240, 240, 230))
-        if res and res.analysis and self.show_arrow and res.analysis.best.move and (res.my_turn or self.show_opp_arrow):
+        mine_ok = not self.assist or self.hint_level >= 2
+        if res and res.analysis and self.show_arrow and res.analysis.best.move and (
+                (res.my_turn and mine_ok) or (not res.my_turn and self.show_opp_arrow)):
             if not res.board.is_game_over():
                 color = QColor(34, 162, 71, 170) if res.my_turn else QColor(235, 110, 30, 170)
                 self._arrow(p, res.analysis.best.move, color)
+        if (res and res.analysis and res.my_turn and self.assist and self.hint_level == 1
+                and res.analysis.best.move and not res.board.is_game_over()):
+            self._hint(p, res.analysis.best.move.from_square)
         last = self.last_review()
         if last and self.show_badge:
             self._badge(p, last)
@@ -363,7 +440,11 @@ class OverlayWindow(QWidget):
         if res and res.analysis:
             turn = "Blancas" if res.board.turn else "Negras"
             best = res.analysis.best
-            if res.my_turn:
+            if res.my_turn and self.assist and self.hint_level == 0:
+                lines.append(f"Juegan {turn} (tú) · {fmt_score(best.score)} · Pulsa 🔍 Pista si quieres ayuda")
+            elif res.my_turn and self.assist and self.hint_level == 1:
+                lines.append(f"Juegan {turn} (tú) · Pista: mueve la pieza marcada (🔍 otra vez = la jugada)")
+            elif res.my_turn:
                 best_san = res.board.san(best.move) if best.move in res.board.legal_moves else "-"
                 lines.append(f"Juegan {turn} · Sugerencia: {best_san} ({fmt_score(best.score)})")
             elif self.show_opp_arrow and best.move in res.board.legal_moves:
@@ -383,6 +464,35 @@ class OverlayWindow(QWidget):
         if self.res and self.res.new_game:
             self._last = None
         return getattr(self, "_last", None)
+
+
+class HintButton(QWidget):
+    """Botón flotante 🔍 Pista junto al tablero (la capa del tablero no recibe clics)."""
+
+    def __init__(self, overlay: "OverlayWindow"):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.overlay = overlay
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.btn = QPushButton("🔍\nPista")
+        self.btn.setToolTip("1.ª vez: marca la pieza que conviene mover. 2.ª vez: muestra la jugada.")
+        self.btn.setFixedSize(64, 64)
+        self.btn.setStyleSheet("QPushButton{background:#2b2d31;color:white;border:2px solid #ffca28;"
+                               "border-radius:12px;font-size:13px;font-weight:600}"
+                               "QPushButton:hover{background:#3a3d42}")
+        self.btn.clicked.connect(overlay.request_hint)
+        lay.addWidget(self.btn)
+        self.setFixedSize(64, 64)
+
+    def place(self):
+        ov = self.overlay
+        br = ov.board_rect
+        x = ov.x() + int(br.right()) + 8
+        scr = QGuiApplication.screenAt(ov.geometry().center()) or QGuiApplication.primaryScreen()
+        if x + self.width() > scr.geometry().right():
+            x = ov.x() - self.width() - 8  # sin espacio a la derecha: a la izquierda
+        self.move(x, ov.y())
 
 
 class ControlPanel(QWidget):

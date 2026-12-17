@@ -44,19 +44,28 @@ REPORTS_DIR = DATA_DIR / "reports"
 
 
 def report_from_moves(engine: Engine, start: chess.Board, moves: list[chess.Move], movetime_ms: int = 800,
-                      progress=None, out_dir: Path | None = None, stem: str | None = None
+                      progress=None, out_dir: Path | None = None, stem: str | None = None, hints: dict | None = None
                       ) -> tuple[Path, Path] | None:
     if not moves:
         return None
     review: GameReview = review_game(engine, moves, start, movetime_ms, None, progress)
     review.headers = {"Event": "Overlay chess", "White": "Blancas", "Black": "Negras"}
+    review.hints = hints
     return save_report(review, out_dir or REPORTS_DIR, stem)
 
 
 def report_for_saved(engine: Engine, game: history.SavedGame, movetime_ms: int = 800,
                      progress=None) -> Path | None:
     start, moves = game.load()
-    out = report_from_moves(engine, start, moves, movetime_ms, progress, game.folder, "analisis")
+    hints = None
+    hf = game.folder / "pistas.json"
+    if hf.exists():
+        import json
+        try:
+            hints = json.loads(hf.read_text(encoding="utf-8"))
+        except Exception:
+            hints = None
+    out = report_from_moves(engine, start, moves, movetime_ms, progress, game.folder, "analisis", hints)
     return out[0] if out else None
 
 
@@ -85,6 +94,43 @@ class Observation:
     hidden: bool = False
 
 
+def _expand(placement: str) -> str:
+    out = []
+    for ch in placement:
+        if ch == "/":
+            continue
+        out.append("." * int(ch) if ch.isdigit() else ch)
+    return "".join(out)
+
+
+def repair_placement(placement: str, board: chess.Board | None) -> str | None:
+    """Lectura con un rey de menos o de más (jaque resaltado, pieza arrastrada con el mouse, algo que
+    tapa una casilla): si se parece a la posición actual o a una jugada legal desde ella en a lo más
+    2 casillas, devuelve esa posición. Así no se "pierde" el tablero por un detalle."""
+    if board is None:
+        return None
+    seen = _expand(placement)
+    if len(seen) != 64:
+        return None
+
+    def diff(fen: str) -> int:
+        return sum(a != b for a, b in zip(_expand(fen), seen))
+
+    b = board.copy(stack=False)
+    current = b.board_fen()
+    best, best_d, tie = current, diff(current), False
+    for m in b.legal_moves:
+        b.push(m)
+        f = b.board_fen()
+        b.pop()
+        d = diff(f)
+        if d < best_d:
+            best, best_d, tie = f, d, False
+        elif d == best_d and f != best:
+            tie = True
+    return best if best_d <= 2 and not (tie and best != current) else None
+
+
 class Pipeline:
     def __init__(self, classifier: TemplateClassifier, geometry: BoardGeometry, engine: Engine,
                  movetime_ms: int = 300, stable_frames: int = 2):
@@ -98,6 +144,7 @@ class Pipeline:
         self._candidate: str | None = None
         self._candidate_count = 0
         self._force = False
+        self.hints = {"pistas": 0, "reveladas": 0}
         self._last_game: tuple[chess.Board, list[chess.Move]] | None = None
         self.game_id: str | None = None          # id de la partida actual (fecha y hora)
         self.last_game_id: str | None = None
@@ -143,6 +190,12 @@ class Pipeline:
         vision_ms = (time.perf_counter() - t0) * 1000
         flipped = self.geometry.flipped
 
+        self.last_placement = placement
+        if placement.count("K") != 1 or placement.count("k") != 1:
+            fixed = repair_placement(placement, self.tracker.board)
+            if fixed:
+                placement = fixed
+
         # Sin exactamente un rey por bando no es un tablero: la ventana está tapada, se movió
         # o se cerró. No se toca la partida (no cuenta como jugada ni como partida nueva).
         if placement.count("K") != 1 or placement.count("k") != 1:
@@ -171,6 +224,7 @@ class Pipeline:
         else:
             upd = self.tracker.update(placement, cls.last_mover())
         if upd.new_game:
+            self.hints = {"pistas": 0, "reveladas": 0}
             if before:
                 self._last_game = before  # guarda la partida anterior para el análisis
                 self.last_game_id = self.game_id
@@ -208,6 +262,11 @@ class Pipeline:
         return FrameResult(board, analysis, review, obs.new_game,
                            {"vision": obs.vision_ms, "engine": (t2 - t1) * 1000, "review": (t3 - t2) * 1000},
                            status=obs.status, flipped=obs.flipped, my_turn=my_turn)
+
+    def matches_game(self, placement: str) -> bool:
+        """¿Lo que se ve calza con la partida en curso (o con una jugada desde ella)?"""
+        b = self.tracker.board
+        return b is None or placement == b.board_fen() or repair_placement(placement, b) is not None
 
     def set_geometry(self, geometry: BoardGeometry) -> None:
         """El tablero se movió: nueva ubicación, misma partida y mismas piezas aprendidas."""
@@ -278,6 +337,24 @@ class Pipeline:
         if self.game_id is None:
             self.game_id = history.new_game_id(base=base)
         history.save_game(self.game_id, board.root(), list(board.move_stack), base)
+        self._save_hints()
+
+    def add_hint(self, level: int) -> None:
+        """Modo asistente: nivel 1 = se marcó la pieza, 2 = se mostró la jugada."""
+        if level == 1:
+            self.hints["pistas"] += 1
+        else:
+            self.hints["reveladas"] += 1
+        self._save_hints()
+
+    def _save_hints(self) -> None:
+        if not self.hints["pistas"] or self.game_id is None:
+            return
+        import json
+        base = self.games_dir or history.GAMES_DIR
+        folder = base / self.game_id
+        if folder.exists():
+            (folder / "pistas.json").write_text(json.dumps(self.hints), encoding="utf-8")
 
     def flip_turn(self) -> None:
         """Corrección manual del turno; el próximo frame se vuelve a analizar."""
