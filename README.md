@@ -10,7 +10,7 @@ Hay versión para **PC (Windows)** y para **Android**. El diseño está en [ARCH
 
 ## Instalar en Windows (recomendado)
 
-Descarga **`ChessLens-3.2.1-Setup.exe`** desde [Releases](https://github.com/Carlos-creator/ChessLens/releases) y ábrelo. Trae todo incluido (Stockfish, el agente RL y Python), así que no hay que instalar nada más. Crea un acceso directo en el Escritorio.
+Descarga **`ChessLens-3.2.2-Setup.exe`** desde [Releases](https://github.com/Carlos-creator/ChessLens/releases) y ábrelo. Trae todo incluido (Stockfish, el agente RL y Python), así que no hay que instalar nada más. Crea un acceso directo en el Escritorio.
 
 Al abrir ChessLens por primera vez:
 
@@ -84,7 +84,7 @@ Para grabar con OBS o Zoom, agrega `--show-in-capture`. Sin esa opción, el over
 En la app, el selector **Motor** tiene tres opciones:
 
 - **Stockfish (auto)**: el motor de referencia (baseline).
-- **Agente RL (propio)**: nuestra red neuronal + búsqueda MCTS, en `models/chesslens_best.onnx`. Si falta el modelo, la opción aparece desactivada. Descárgalo de la release v2.0.0 en GitHub o entrénalo (ver abajo).
+- **Agente RL (propio)**: nuestra red neuronal + búsqueda MCTS, en `models/chesslens_best.onnx`. Si falta el modelo, la opción aparece desactivada. Viene incluido en el instalador y en el APK; también se puede descargar suelto (`chesslens_best.onnx`, 1890 Elo) desde la release v3.2.2, o entrenarlo (ver abajo).
 - **Minimax (respaldo)**: motor simple en Python, sin dependencias.
 
 Por terminal: `--engine auto | stockfish | rl | rl:"ruta.onnx" | minimax | uci:"<comando>"`. Cualquier motor se puede exponer por UCI:
@@ -114,11 +114,13 @@ Necesita una GPU NVIDIA y Stockfish en `engines_bin/`:
 
 Copia el mejor modelo como `models/chesslens_best.onnx` para que lo use la app.
 
+Para dejarlo entrenando solo en el PC (self-play + Stockfish como maestro), ejecuta `Entrenar agente.ps1`; para pararlo, `Detener entrenamiento.ps1`. Se detiene solo al llegar a 2200 Elo o si pasan 4 generaciones sin mejorar. El progreso queda en `models/entrenamiento.log` y `models/progreso.html`.
+
 ## Android
 
 La app Android (carpeta `android/`, Kotlin) hace lo mismo que la de PC: captura la pantalla con MediaProjection, lee el tablero de cualquier app de ajedrez, dibuja la flecha, la barra de evaluación y la clasificación en vivo en una capa flotante, y guarda cada partida con su análisis tipo profesor.
 
-**Instalar:** descarga `ChessLens-3.2.0-arm64.apk` desde [Releases](https://github.com/Carlos-creator/ChessLens/releases), ábrelo en el teléfono y permite instalar apps de esa fuente.
+**Instalar:** descarga `ChessLens-3.2.2-arm64.apk` desde [Releases](https://github.com/Carlos-creator/ChessLens/releases), ábrelo en el teléfono y permite instalar apps de esa fuente.
 
 **Usar:**
 1. Elige el motor (Stockfish o Agente RL) y la fuerza, y pulsa **Iniciar overlay**. Activa «Mostrar sobre otras apps» si lo pide.
