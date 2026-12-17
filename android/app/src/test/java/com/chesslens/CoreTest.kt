@@ -82,3 +82,19 @@ class CoreTest {
         assertEquals(1.0, mated.best.score.expectedPoints(false), 1e-9)
     }
 }
+
+class BrilliantTest {
+    private fun line(b: com.chesslens.core.Board, uci: String, cp: Int) =
+        com.chesslens.review.Line(com.chesslens.core.Move.fromUci(uci), com.chesslens.review.Score(cp, null, b.turn))
+
+    @org.junit.Test fun findsSoundSacrificeOnly() {
+        val b = com.chesslens.core.Board.start()
+        val sac: (com.chesslens.core.Board, com.chesslens.core.Move) -> Set<String> = { _, m -> if (m.uci() == "g1f3") setOf("sacrificio") else emptySet() }
+        val ok = com.chesslens.review.Analysis(listOf(line(b, "e2e4", 60), line(b, "g1f3", 50)), 10, "t")
+        org.junit.Assert.assertEquals("g1f3", com.chesslens.review.Classifier.findBrilliant(b, ok, sac)?.move?.uci())
+        val bad = com.chesslens.review.Analysis(listOf(line(b, "e2e4", 60), line(b, "g1f3", -150)), 10, "t")
+        org.junit.Assert.assertNull(com.chesslens.review.Classifier.findBrilliant(b, bad, sac))
+        val won = com.chesslens.review.Analysis(listOf(line(b, "e2e4", 900), line(b, "g1f3", 890)), 10, "t")
+        org.junit.Assert.assertNull(com.chesslens.review.Classifier.findBrilliant(b, won, sac))
+    }
+}

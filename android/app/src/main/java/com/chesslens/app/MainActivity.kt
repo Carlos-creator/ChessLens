@@ -83,6 +83,12 @@ class MainActivity : Activity() {
             isChecked = prefs().getBoolean("opp_arrow", false)
             setOnCheckedChangeListener { _, v -> prefs().edit().putBoolean("opp_arrow", v).apply() }
         })
+        root.addView(android.widget.CheckBox(this).apply {
+            text = "✨ Buscar brillantes (sacrificios que mantienen la ventaja, flecha turquesa)"
+            setTextColor(Color.WHITE)
+            isChecked = prefs().getBoolean("seek_brilliant", false)
+            setOnCheckedChangeListener { _, v -> prefs().edit().putBoolean("seek_brilliant", v).apply() }
+        })
 
         val start = Button(this).apply { text = "▶ Iniciar overlay"; textSize = 18f }
         start.setOnClickListener { launch() }

@@ -170,3 +170,25 @@ def _reply_is_narrow(after: Analysis, replier: chess.Color, gap: float = 0.10) -
     if len(after.lines) < 2:
         return len(after.lines) == 1  # una única jugada legal también es un aprieto
     return after.lines[0].expected_points(replier) - after.lines[1].expected_points(replier) >= gap
+
+
+def find_brilliant(board: chess.Board, analysis) -> "Line | None":
+    """Entre las líneas del motor, una jugada que sería Brillante con los mismos criterios del
+    análisis: un sacrificio que no pierde nada frente a la mejor (≤ 2 % de puntos esperados),
+    deja bien al que mueve (≥ 50 %) y no es una posición ya ganada de cualquier forma."""
+    if not analysis or not analysis.lines:
+        return None
+    mover = board.turn
+    ep_best = analysis.best.expected_points(mover)
+    for line in analysis.lines:
+        if line.move is None or line.move not in board.legal_moves:
+            continue
+        ep = line.expected_points(mover)
+        if ep_best - ep > 0.02 or ep < 0.5:
+            continue
+        others = [l.expected_points(mover) for l in analysis.lines if l.move != line.move]
+        if others and max(others) >= 0.90:
+            continue
+        if "sacrificio" in motifs.tactical_kind(board, line.move):
+            return line
+    return None

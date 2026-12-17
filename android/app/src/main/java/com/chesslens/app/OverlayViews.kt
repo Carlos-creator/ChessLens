@@ -28,6 +28,8 @@ class BoardOverlayView(context: Context) : View(context) {
     var arrow: Move? = null
     /** true = la flecha es la mejor jugada del rival (se dibuja en naranja). */
     var arrowIsOpponent = false
+    /** true = la flecha es una jugada Brillante (turquesa). */
+    var arrowIsBrilliant = false
     var badgeSquare: Int = -1
     /** Modo asistente: casilla de la pieza que conviene mover (-1 = ninguna) y cómo marcarla. */
     var hintSquare: Int = -1
@@ -56,7 +58,7 @@ class BoardOverlayView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         val g = geometry ?: return
-        arrowPaint.color = if (arrowIsOpponent) oppColor else myColor
+        arrowPaint.color = when { arrowIsOpponent -> oppColor; arrowIsBrilliant -> 0xC81BACA6.toInt(); else -> myColor }
         val c = width / 8f
         whiteCp?.let { cp ->
             val p = (1.0 / (1.0 + Math.exp(-0.00368208 * cp))).toFloat()

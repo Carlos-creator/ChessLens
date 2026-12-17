@@ -549,7 +549,7 @@ class CaptureService : Service() {
             // si el rival juega antes, esta búsqueda se corta igual).
             val ms = when { stale -> 60; myTurn -> full; oppArrow -> minOf(full, 800); else -> minOf(full, 350) }
             val t0 = System.currentTimeMillis()
-            val res = try { p.analyse(obs, ms) } catch (e: Exception) { setStatus("Motor: ${e.message}"); return@execute }
+            val res = try { p.analyse(obs, ms, myTurn && !stale && prefs().getBoolean("seek_brilliant", false)) } catch (e: Exception) { setStatus("Motor: ${e.message}"); return@execute }
             Diag.log("análisis ${if (myTurn) "propio" else "rival"} ${System.currentTimeMillis() - t0}ms vigente=${generation.get() == gen}")
             if (generation.get() == gen) show(res, myTurn, System.currentTimeMillis() - t0)
         }
@@ -712,8 +712,10 @@ class CaptureService : Service() {
             val best = an?.lines?.firstOrNull()?.move?.takeIf { an.engine != "terminal" }
             // Modo asistente: en tu turno la flecha sale solo al pedir la 2.ª pista.
             val mine = myTurn && (!assist() || hintLevel >= 2)
-            o.arrow = best?.takeIf { mine || (!myTurn && showOpp) }
+            val brill = res.brilliant?.move?.takeIf { myTurn && best != null }
+            o.arrow = (brill ?: best)?.takeIf { mine || (!myTurn && showOpp) }
             o.arrowIsOpponent = !myTurn
+            o.arrowIsBrilliant = brill != null
             o.hintSquare = if (assist() && myTurn && hintLevel == 1 && best != null) best.from else -1
             o.hintFrame = prefs().getString("hint_style", "glow") == "frame"
             o.whiteCp = an?.best?.score?.whiteCp()
@@ -734,7 +736,14 @@ class CaptureService : Service() {
                 0 -> "Tu turno (${best.score.label()}). Pulsa Pista si quieres ayuda."
                 else -> "Pista: mueve la pieza marcada. Pulsa Pista otra vez para ver la jugada."
             })
-            else if (myTurn) sb.append("Mejor: $san (${best.score.label()})")
+            else if (myTurn) {
+                res.brilliant?.let { b ->
+                    val bs = runCatching { res.board.san(b.move) }.getOrDefault(b.move.uci())
+                    if (b.move != best.move) sb.append("✨ Brillante posible: $bs!! (${b.score.label()}). ")
+                    else sb.append("✨ ¡La mejor es una Brillante! ")
+                }
+                sb.append("Mejor: $san (${best.score.label()})")
+            }
             else if (prefs().getBoolean("opp_arrow", false)) sb.append("Rival, su mejor: $san (${best.score.label()})")
             else sb.append("Turno del rival (${best.score.label()})")
         }

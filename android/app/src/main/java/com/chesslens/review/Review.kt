@@ -249,6 +249,25 @@ object Classifier {
         return Analysis(listOf(Line(Move(0, 0), score)), 0, "terminal")
     }
 
+    /** ✨ Entre las líneas del motor, una jugada que sería Brillante con los mismos criterios del
+     *  análisis: sacrificio que no pierde frente a la mejor (≤ 2 %), deja bien al que mueve (≥ 50 %)
+     *  y no es una posición ya ganada de cualquier forma. */
+    fun findBrilliant(board: Board, analysis: Analysis, tactical: (Board, Move) -> Set<String> = Motifs::tacticalKind): Line? {
+        if (analysis.lines.isEmpty()) return null
+        val mover = board.turn
+        val epBest = analysis.best.expectedPoints(mover)
+        val legal = board.legalMoves()
+        for (line in analysis.lines) {
+            if (line.move !in legal) continue
+            val ep = line.expectedPoints(mover)
+            if (epBest - ep > 0.02 || ep < 0.5) continue
+            val others = analysis.lines.filter { it.move != line.move }.map { it.expectedPoints(mover) }
+            if (others.isNotEmpty() && others.max() >= 0.90) continue
+            if ("sacrificio" in tactical(board, line.move)) return line
+        }
+        return null
+    }
+
     fun classify(board: Board, move: Move, before: Analysis, after: Analysis, prev: MoveReview?): MoveReview {
         val mover = board.turn
         val san = board.san(move)

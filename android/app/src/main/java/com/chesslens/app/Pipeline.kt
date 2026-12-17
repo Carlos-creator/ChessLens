@@ -54,6 +54,7 @@ class FrameResult(
     val flipped: Boolean,
     val visionMs: Long = 0,
     val engineMs: Long = 0,
+    val brilliant: com.chesslens.review.Line? = null, // ✨ jugada Brillante disponible
 )
 
 /** Lo que se vio en el tablero (rápido, sin motor). `analyse` = hay una posición nueva que analizar. */
@@ -172,16 +173,17 @@ class Pipeline(
     }
 
     /** Analiza una posición observada y clasifica la jugada que llevó a ella. */
-    fun analyse(obs: Observation, ms: Int): FrameResult {
+    fun analyse(obs: Observation, ms: Int, seekBrilliant: Boolean = false): FrameResult {
         if (obs.hidden) return FrameResult(obs.board, null, null, false, obs.status, obs.flipped, obs.visionMs)
         val board = obs.board
         val t0 = System.currentTimeMillis()
         val analysis = if (board.isGameOver(claimDraw = true)) Classifier.terminalAnalysis(board)
-        else engine.analyse(board, ms, 2)
+        else engine.analyse(board, ms, if (seekBrilliant) 4 else 2)
         val t1 = System.currentTimeMillis()
+        val brilliant = if (seekBrilliant && !board.isGameOver(claimDraw = true)) Classifier.findBrilliant(board, analysis) else null
         val review = synchronized(reviewLock) { reviewer.onPosition(board, analysis, obs.move) }
         if (board.isGameOver(claimDraw = true) && board.moveStack.isNotEmpty()) onGameSaved(board, reviewsSnapshot())
-        return FrameResult(board, analysis, review, obs.newGame, obs.status, obs.flipped, obs.visionMs, t1 - t0)
+        return FrameResult(board, analysis, review, obs.newGame, obs.status, obs.flipped, obs.visionMs, t1 - t0, brilliant)
     }
 
     /** Versión de una sola llamada (visión + motor), usada en las pruebas. */

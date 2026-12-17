@@ -16,9 +16,9 @@ import chess
 import chess.pgn
 import numpy as np
 
-from .engines.base import Analysis, Engine
+from .engines.base import Analysis, Engine, Line
 from .geometry import BoardGeometry
-from .review.classify import MoveReview, terminal_analysis
+from .review.classify import MoveReview, find_brilliant, terminal_analysis
 from .review.game_review import GameReview, LiveReviewer, review_game
 from .review.report import save_report
 from . import history
@@ -79,6 +79,7 @@ class FrameResult:
     status: str = ""
     flipped: bool | None = None  # orientación actual (cambia si se detecta el tablero girado)
     my_turn: bool = True         # False = turno del rival (no se dibuja la flecha)
+    brilliant: Line | None = None  # ✨ jugada Brillante disponible (si se pide buscarlas)
 
 
 @dataclass
@@ -145,6 +146,7 @@ class Pipeline:
         self._candidate_count = 0
         self._force = False
         self.hints = {"pistas": 0, "reveladas": 0}
+        self.seek_brilliant = False  # ✨ buscar jugadas brillantes en tu turno
         self._last_game: tuple[chess.Board, list[chess.Move]] | None = None
         self.game_id: str | None = None          # id de la partida actual (fecha y hora)
         self.last_game_id: str | None = None
@@ -254,14 +256,17 @@ class Pipeline:
         if board.is_game_over(claim_draw=True):
             analysis = terminal_analysis(board)
         else:
-            analysis = self.engine.analyse(board, movetime_ms, multipv=2)
+            analysis = self.engine.analyse(board, movetime_ms, multipv=4 if (self.seek_brilliant and my_turn) else 2)
         t2 = time.perf_counter()
+        brilliant = None
+        if self.seek_brilliant and my_turn and not board.is_game_over():
+            brilliant = find_brilliant(board, analysis)
         with self._review_lock:
             review = self.reviewer.on_position(board, analysis, obs.move)
         t3 = time.perf_counter()
         return FrameResult(board, analysis, review, obs.new_game,
                            {"vision": obs.vision_ms, "engine": (t2 - t1) * 1000, "review": (t3 - t2) * 1000},
-                           status=obs.status, flipped=obs.flipped, my_turn=my_turn)
+                           status=obs.status, flipped=obs.flipped, my_turn=my_turn, brilliant=brilliant)
 
     def matches_game(self, placement: str) -> bool:
         """¿Lo que se ve calza con la partida en curso (o con una jugada desde ella)?"""

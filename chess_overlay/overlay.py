@@ -55,6 +55,8 @@ class Worker(QThread):
         self._want_relocate = False
         self.auto_report = True
         self.opp_arrow = False  # mostrar también la mejor jugada del rival
+        self.seek_brilliant = False  # ✨ buscar jugadas brillantes en tu turno
+        self.pipe = None
 
     def _make_report(self, pipe):
         self.status.emit("Generando análisis post-partida…")
@@ -180,6 +182,7 @@ class Worker(QThread):
         self.status.emit(f"Motor: {engine.name}")
         g = self.calib.geometry
         pipe = self.pipe = Pipeline(self.calib.classifier, g, engine, self.movetime_ms, stable_frames=2)
+        pipe.seek_brilliant = self.seek_brilliant
         cap = ScreenCapture()
         self._cv = threading.Condition()
         self._job, self._gen, self._reported = None, 0, False
@@ -422,7 +425,13 @@ class OverlayWindow(QWidget):
                 (res.my_turn and mine_ok) or (not res.my_turn and self.show_opp_arrow)):
             if not res.board.is_game_over():
                 color = QColor(34, 162, 71, 170) if res.my_turn else QColor(235, 110, 30, 170)
-                self._arrow(p, res.analysis.best.move, color)
+                if res.my_turn and res.brilliant is not None and res.brilliant.move != res.analysis.best.move:
+                    # ✨ Brillante (turquesa) además de la mejor (verde, más tenue).
+                    self._arrow(p, res.analysis.best.move, QColor(34, 162, 71, 90))
+                    self._arrow(p, res.brilliant.move, QColor(27, 172, 166, 200))
+                else:
+                    self._arrow(p, res.analysis.best.move,
+                                QColor(27, 172, 166, 200) if res.my_turn and res.brilliant is not None else color)
         if (res and res.analysis and res.my_turn and self.assist and self.hint_level == 1
                 and res.analysis.best.move and not res.board.is_game_over()):
             self._hint(p, res.analysis.best.move.from_square)
@@ -447,6 +456,9 @@ class OverlayWindow(QWidget):
             elif res.my_turn:
                 best_san = res.board.san(best.move) if best.move in res.board.legal_moves else "-"
                 lines.append(f"Juegan {turn} · Sugerencia: {best_san} ({fmt_score(best.score)})")
+                if res.brilliant is not None and res.brilliant.move in res.board.legal_moves:
+                    lines.append(f"✨ Brillante posible: {res.board.san(res.brilliant.move)}!! "
+                                 f"({fmt_score(res.brilliant.score)}), un sacrificio que mantiene la ventaja")
             elif self.show_opp_arrow and best.move in res.board.legal_moves:
                 lines.append(f"Juegan {turn} (rival) · Su mejor: {res.board.san(best.move)} ({fmt_score(best.score)})")
             else:

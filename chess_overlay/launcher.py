@@ -248,11 +248,18 @@ class Launcher(QWidget):
         self.chk_opp.setChecked(bool(self.settings.get("opp_arrow", False)))
         self.chk_opp.toggled.connect(lambda v: (self.settings.__setitem__("opp_arrow", v), self._save_settings(),
                                                 self._apply_toggles()))
+        self.chk_brill = QCheckBox("✨ Buscar brillantes")
+        self.chk_brill.setToolTip("En tu turno revisa más jugadas y, si hay un sacrificio que mantiene la ventaja "
+                                  "(una Brillante), lo marca en turquesa además de la mejor")
+        self.chk_brill.setChecked(bool(self.settings.get("seek_brilliant", False)))
+        self.chk_brill.toggled.connect(lambda v: (self.settings.__setitem__("seek_brilliant", v), self._save_settings(),
+                                                  self._apply_toggles()))
         self.chk_record = QCheckBox("Que el overlay salga en grabaciones (OBS/Zoom)")
         row2 = QHBoxLayout()
         row2.addWidget(self.chk_arrow)
         row2.addWidget(self.chk_badge)
         row2.addWidget(self.chk_opp)
+        row2.addWidget(self.chk_brill)
         row_mode = QHBoxLayout()
         row_mode.addWidget(self.mode_box)
         row_mode.addWidget(self.hint_box)
@@ -646,6 +653,9 @@ class Launcher(QWidget):
             self.overlay.update()
         if self.worker:
             self.worker.opp_arrow = self.chk_opp.isChecked()
+            self.worker.seek_brilliant = self.chk_brill.isChecked()
+            if getattr(self.worker, "pipe", None) is not None:
+                self.worker.pipe.seek_brilliant = self.chk_brill.isChecked()
 
     def _on_result(self, res):
         if res.review is not None and res.review.ply <= 2:
