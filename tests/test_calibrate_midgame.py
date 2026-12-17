@@ -14,11 +14,24 @@ def _screen(board, flipped):
     return render_screen(render_board(board, 70, "chesscom", flipped), offset=(100, 80), size=(900, 800))
 
 
-def test_mid_game_without_known_pieces_asks_for_start(tmp_path, monkeypatch):
+def test_mid_game_without_known_pieces_does_not_block(tmp_path, monkeypatch):
     monkeypatch.setattr(c, "CALIB_DIR", tmp_path)
+    monkeypatch.setattr(c, "APP_DIR", tmp_path)  # sin juego de piezas base
     scr = _screen(chess.Board(MID + " w - - 0 1"), True)
-    with pytest.raises(c.NotStartPosition):
-        c.calibrate_from_image(scr, (0, 0), (100, 80, 560))
+    calib, _ = c.calibrate_from_image(scr, (0, 0), (100, 80, 560))  # calibra igual, sin error
+    assert calib.geometry.size == 560
+
+
+def test_third_move_still_calibrates_from_scratch(tmp_path, monkeypatch):
+    monkeypatch.setattr(c, "CALIB_DIR", tmp_path)
+    b = chess.Board()
+    for u in ("e2e4", "e7e5", "g1f3", "b8c6"):
+        b.push_uci(u)
+    scr = _screen(b, True)
+    calib, _ = c.calibrate_from_image(scr, (0, 0), (100, 80, 560))
+    assert not calib.reused and calib.geometry.flipped
+    crop = scr[80:80 + 560, 100:100 + 560]
+    assert calib.classifier.classify(crop, True).placement_fen() == b.board_fen()
 
 
 def test_mid_game_reuses_pieces_learned_at_start(tmp_path, monkeypatch):

@@ -268,14 +268,14 @@ class TemplateClassifier(
 
         /** ¿Piezas justo en las 4 filas de la posición inicial y nada en el medio? Calibrar con otra
          *  posición enseñaría mal las piezas (p. ej. un caballo leído como torre). */
-        fun looksLikeStart(img: Rgb): Boolean {
+        fun looksLikeStart(img: Rgb, tolerance: Int = 1): Boolean {
             val cells = cropCells(img)
             var wrong = 0
             for (i in 0 until 64) {
                 val occ = normalizeCell(cells[i]).second > 0.06f
                 if (occ != (i / 8 in setOf(0, 1, 6, 7))) wrong++
             }
-            return wrong <= 1
+            return wrong <= tolerance
         }
 
         /** En la posición inicial, ¿están las negras abajo? (piezas de abajo más oscuras). */

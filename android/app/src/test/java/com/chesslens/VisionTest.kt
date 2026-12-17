@@ -91,6 +91,15 @@ class VisionTest {
         val probe = TemplateClassifier.calibrate(Render.board(mid, flipped = true), false)
         assertTrue(probe.sameTheme(learned))
         assertEquals(mid.boardFen(), learned.classify(Render.board(mid, flipped = true), true).placementFen())
+        // Guardadas y recuperadas para unirse a la partida sin pasar por la posición inicial.
+        val dir = kotlin.io.path.createTempDirectory("store").toFile()
+        val store = com.chesslens.app.Store(dir)
+        assertEquals(null, store.knownPieces(probe, Render.board(mid, flipped = true)) { null })
+        store.rememberPieces(learned)
+        val known = store.knownPieces(probe, Render.board(mid, flipped = true)) { null }
+        assertNotNull(known)
+        assertEquals(mid.boardFen(), known!!.classify(Render.board(mid, flipped = true), true).placementFen())
+        assertTrue(TemplateClassifier.looksLikeStart(Render.board(Board.start().also { it.push(Move.fromUci("e2e4")) }), 6))
     }
 
     @Test fun moveDotsAreNotPieces() {

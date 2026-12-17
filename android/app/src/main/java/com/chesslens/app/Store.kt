@@ -46,12 +46,26 @@ class Store(private val dir: File) {
         DataOutputStream(File(piecesDir, "$key.bin").outputStream().buffered()).use { writeClf(it, clf) }
     }
 
-    /** Un juego de piezas ya aprendido para un tablero con los mismos colores que `probe`. */
-    fun knownPieces(probe: TemplateClassifier): TemplateClassifier? =
-        (piecesDir.listFiles() ?: emptyArray()).sortedByDescending { it.lastModified() }.firstNotNullOfOrNull { f ->
-            runCatching { DataInputStream(f.inputStream().buffered()).use { readClf(it) } }.getOrNull()
-                ?.takeIf { probe.sameTheme(it) }
+    /** Piezas para una partida ya empezada: las aprendidas en un tablero con los mismos colores,
+     *  luego las de cualquier otro tablero y al final el juego base incluido en la app (se compara la
+     *  forma de las piezas, no el color de las casillas). Devuelve el primero que lea una posición
+     *  creíble en `board`, con los colores de este tablero. */
+    fun knownPieces(probe: TemplateClassifier, board: com.chesslens.vision.Rgb, base: () -> ByteArray?): TemplateClassifier? {
+        val sets = ArrayList<TemplateClassifier>()
+        (piecesDir.listFiles() ?: emptyArray()).sortedByDescending { it.lastModified() }.forEach { f ->
+            runCatching { DataInputStream(f.inputStream().buffered()).use { readClf(it) } }.getOrNull()?.let { sets.add(it) }
         }
+        sets.sortBy { !probe.sameTheme(it) }
+        base()?.let { b -> runCatching { DataInputStream(b.inputStream()).use { readClf(it) } }.getOrNull()?.let { sets.add(it) } }
+        for (c in sets) {
+            val clf = TemplateClassifier(c.templates, c.labels, c.emptyFg, probe.bgLight, probe.bgDark)
+            if (listOf(false, true).any { credible(clf.classify(board, it).placementFen()) }) return clf
+        }
+        return null
+    }
+
+    private fun credible(fen: String) = fen.count { it == 'K' } == 1 && fen.count { it == 'k' } == 1 &&
+        com.chesslens.vision.backRankPawns(fen) == 0
 
     private fun writeClf(o: DataOutputStream, clf: TemplateClassifier) {
         o.writeFloat(clf.emptyFg)

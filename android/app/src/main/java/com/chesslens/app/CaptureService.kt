@@ -361,7 +361,7 @@ class CaptureService : Service() {
         val board = area.crop(loc.first, loc.second, loc.third, loc.third)
         val old = classifier
         // ¿Partida a medias y ya calibrado? Solo reubicar (calibrar de cero aprendería mal las piezas).
-        val atStart = TemplateClassifier.looksLikeStart(board)
+        val atStart = TemplateClassifier.looksLikeStart(board, 6) // hasta ~3 jugadas: se aprende igual
         if (old != null && old.complete && !atStart) {
             for (fl in listOf(geometry?.flipped ?: false, !(geometry?.flipped ?: false))) {
                 val fen = old.classify(board, fl).placementFen()
@@ -377,18 +377,20 @@ class CaptureService : Service() {
             }
         }
         if (!atStart) {
-            // Partida a medias: solo sirven piezas ya aprendidas en este mismo tablero (mismos colores).
-            val known = store.knownPieces(TemplateClassifier.calibrate(board, false))
-            if (known == null) {
-                setStatus("El tablero no está en la posición inicial y todavía no conozco sus piezas. " +
-                    "Calibra una vez con la posición inicial (p. ej. en el tablero de análisis del mismo sitio); " +
-                    "después ya puedes unirte a partidas en curso.")
+            // Partida avanzada: no aprender de esta posición (un caballo quedaría como torre); usar piezas conocidas.
+            val known = store.knownPieces(TemplateClassifier.calibrate(board, false), board) {
+                runCatching { assets.open("piezas_base.bin").use { it.readBytes() } }.getOrNull()
+            }
+            if (known != null) {
+                val fl = listOf(false, true).minByOrNull { f ->
+                    val fen = known.classify(board, f).placementFen()
+                    (if (fen.count { it == 'K' } == 1 && fen.count { it == 'k' } == 1) 0 else 10) + com.chesslens.vision.backRankPawns(fen)
+                }!!
+                val g = BoardGeometry(x0 + loc.first, y0 + loc.second, loc.third, fl)
+                store.rememberPieces(known)
+                applyCalibration(g, known, "Tablero encontrado con las piezas ya conocidas. Pulsa Unirme para seguir la partida.")
                 return
             }
-            val fl = listOf(false, true).minByOrNull { com.chesslens.vision.backRankPawns(known.classify(board, it).placementFen()) }!!
-            val g = BoardGeometry(x0 + loc.first, y0 + loc.second, loc.third, fl)
-            applyCalibration(g, known, "Tablero encontrado con las piezas ya aprendidas. Pulsa Unirme para seguir la partida.")
-            return
         }
         val flipped = TemplateClassifier.detectFlipped(board)
         val clf = TemplateClassifier.calibrate(board, flipped)

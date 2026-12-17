@@ -3,7 +3,7 @@
 Pon la partida en la POSICIÓN INICIAL y ejecuta `python -m chess_overlay calibrate`.
 """
 from __future__ import annotations
-from .paths import DATA_DIR
+from .paths import APP_DIR, DATA_DIR
 
 import json
 import logging
@@ -59,32 +59,43 @@ def remember_pieces(clf: TemplateClassifier, folder: Path | None = None) -> None
 
 
 def known_pieces(crop: np.ndarray, folder: Path | None = None) -> TemplateClassifier | None:
-    """Un juego de piezas ya aprendido cuyo tablero tiene los mismos colores que `crop`."""
-    lib = (folder or CALIB_DIR) / "piezas"
-    if not lib.exists():
-        return None
+    """Piezas para una partida ya empezada, sin la posición inicial a la vista. Prueba, en orden:
+    las aprendidas en un tablero con los mismos colores, las aprendidas en cualquier otro tablero
+    y un juego base incluido con la app (las piezas comparan solo la forma, no el color de las
+    casillas). Acepta el primero que lea una posición creíble (un rey por bando, sin peones en
+    la 1.ª u 8.ª fila) y le pone los colores de este tablero."""
     probe = TemplateClassifier.calibrate(crop, False)  # solo para medir los colores de las casillas
-    for f in sorted(lib.glob("*.npz"), key=lambda p: p.stat().st_mtime, reverse=True):
-        try:
-            clf = TemplateClassifier.load(f)
-        except (OSError, ValueError, KeyError):
-            continue
-        if probe.same_theme(clf):
+    lib = (folder or CALIB_DIR) / "piezas"
+    sets = []
+    if lib.exists():
+        for f in sorted(lib.glob("*.npz"), key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                sets.append(TemplateClassifier.load(f))
+            except (OSError, ValueError, KeyError):
+                pass
+    sets.sort(key=lambda c: not probe.same_theme(c))
+    base = APP_DIR / "assets" / "piezas_base.npz"
+    if base.exists():
+        sets.append(TemplateClassifier.load(base))
+    for clf in sets:
+        clf = TemplateClassifier(clf.templates, clf.template_labels, clf.empty_fg, probe.bg_light, probe.bg_dark)
+        if any(_credible(clf.classify(crop, fl).placement_fen()) for fl in (False, True)):
             return clf
     return None
 
 
-def looks_like_start(crop: np.ndarray) -> bool:
-    """¿Hay piezas justo en las 4 filas de la posición inicial y nada en el medio?
-    Calibrar con otra posición enseñaría mal las piezas (p. ej. un caballo como torre)."""
+def _credible(fen: str) -> bool:
+    return fen.count("K") == 1 and fen.count("k") == 1 and not _back_rank_pawns(fen)
+
+
+def looks_like_start(crop: np.ndarray, tolerance: int = 1) -> bool:
+    """¿Piezas en las 4 filas de la posición inicial y nada en el medio (salvo `tolerance` casillas)?
+    Con pocas jugadas hechas se puede aprender igual (se descartan las casillas que no calzan); con
+    la partida avanzada no, porque enseñaría mal las piezas (p. ej. un caballo como torre)."""
     from .vision.classifier import _crop_cells, normalize_cell
     occ = [normalize_cell(c)[1] > 0.06 for c in _crop_cells(crop)]
     wrong = sum(occ[i] != (i // 8 in (0, 1, 6, 7)) for i in range(64))
-    return wrong <= 1
-
-
-class NotStartPosition(RuntimeError):
-    pass
+    return wrong <= tolerance
 
 
 def calibrate_from_image(screen: np.ndarray, offset: tuple[int, int] = (0, 0),
@@ -99,16 +110,15 @@ def calibrate_from_image(screen: np.ndarray, offset: tuple[int, int] = (0, 0),
     else:
         x, y, size = region[0] - offset[0], region[1] - offset[1], region[2]
     crop = screen[y:y + size, x:x + size]
-    if not looks_like_start(crop):
+    if not looks_like_start(crop, tolerance=6):  # más de ~3 jugadas: no aprender de esta posición
         known = known_pieces(crop)
-        if known is None:
-            raise NotStartPosition(
-                "El tablero no está en la posición inicial, y todavía no conozco las piezas de este tablero. "
-                "Calibra una vez con la posición inicial (por ejemplo, en el tablero de análisis del mismo "
-                "sitio); después ya puedes unirte a partidas en curso.")
-        fl = min((False, True), key=lambda f: _back_rank_pawns(known.classify(crop, f).placement_fen()))
-        geo = BoardGeometry(x + offset[0], y + offset[1], size, fl)
-        return Calibration(geo, known, reused=True), crop.copy()
+        if known is not None:
+            fl = min((False, True), key=lambda f: (not _credible(known.classify(crop, f).placement_fen()),
+                                                   _back_rank_pawns(known.classify(crop, f).placement_fen())))
+            geo = BoardGeometry(x + offset[0], y + offset[1], size, fl)
+            remember_pieces(known)
+            return Calibration(geo, known, reused=True), crop.copy()
+        log.warning("Partida avanzada y sin piezas conocidas: calibro igual con esta posición")
     flipped = TemplateClassifier.detect_flipped(crop)
     clf = TemplateClassifier.calibrate(crop, flipped)
     geo = BoardGeometry(x + offset[0], y + offset[1], size, flipped)
@@ -160,14 +170,10 @@ def auto_detect(monitors: list[dict]) -> tuple[Calibration, Path, int] | None:
             region = (x + found[0], y + found[1], found[2])
             calib = _relocate(area, (x, y), region)
             if calib is None:
-                try:
-                    calib, debug = calibrate_from_image(area, (x, y), region)
-                except NotStartPosition:
-                    continue
+                calib, debug = calibrate_from_image(area, (x, y), region)
                 crop = area[found[1]:found[1] + found[2], found[0]:found[0] + found[2]]
-                if not calib.reused and \
-                        calib.classifier.classify(crop, calib.geometry.flipped).placement_fen() != chess.STARTING_BOARD_FEN:
-                    continue  # no era un tablero en la posición inicial
+                if not _credible(calib.classifier.classify(crop, calib.geometry.flipped).placement_fen()):
+                    continue  # no era un tablero de ajedrez legible
             else:
                 crop = area[found[1]:found[1] + found[2], found[0]:found[0] + found[2]]
                 debug = crop.copy()
@@ -224,7 +230,7 @@ def _relocate(area: np.ndarray, offset: tuple[int, int], region: tuple[int, int,
     crop = area[y:y + size, x:x + size]
     if crop.shape[0] < 64 or crop.shape[1] < 64:
         return None
-    if looks_like_start(crop):
+    if looks_like_start(crop, tolerance=6):
         return None  # posición inicial: aprender las piezas de nuevo (corrige una calibración mala)
     best = None
     for flipped in (old.geometry.flipped, not old.geometry.flipped):
