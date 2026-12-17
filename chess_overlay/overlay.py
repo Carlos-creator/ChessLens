@@ -48,6 +48,7 @@ class Worker(QThread):
         self._want_report = False
         self._want_reset = False
         self._want_flip = False
+        self._want_join: object = None
         self.auto_report = True
 
     def _make_report(self, pipe):
@@ -68,6 +69,10 @@ class Worker(QThread):
 
     def request_flip(self):
         self._want_flip = True
+
+    def request_join(self, turn=None):
+        """Unirse a la partida que está en pantalla (turn: chess.WHITE/BLACK o None = detectar)."""
+        self._want_join = "auto" if turn is None else turn
 
     def stop(self):
         self._stop = True
@@ -96,6 +101,10 @@ class Worker(QThread):
                     self._want_flip = False
                     pipe.flip_turn()
                     self.status.emit("Turno cambiado a mano")
+                if self._want_join is not None:
+                    join, self._want_join = self._want_join, None
+                    pipe.join_now(None if join == "auto" else join)
+                    self.status.emit("Leyendo la partida en curso…")
                 if self._want_report:
                     self._want_report = False
                     self._make_report(pipe)
@@ -292,6 +301,8 @@ class ControlPanel(QWidget):
         self.overlay.set_status("En pausa" if self.worker.paused else "Analizando…")
 
     def on_result(self, res: FrameResult):
+        if res.flipped is not None and res.flipped != self.geo.flipped:
+            self.geo = self.geo.with_flipped(res.flipped)  # tablero girado: flechas en la orientación nueva
         t = res.timings_ms
         self.info.setText(f"FEN: {res.board.fen()}\nVisión {t.get('vision', 0):.0f} ms · "
                           f"Motor {t.get('engine', 0):.0f} ms")

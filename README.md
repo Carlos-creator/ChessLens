@@ -64,11 +64,38 @@ Para grabar con OBS o Zoom, agrega `--show-in-capture`. Sin esa opción, el over
 
 ## Motores
 
-`--engine auto | stockfish | minimax | uci:"<comando>"`. El agente RL propio se expone como motor UCI:
+En la app, el selector **Motor** tiene tres opciones:
+
+- **Stockfish (auto)**: el motor de referencia (baseline).
+- **Agente RL (propio)**: nuestra red neuronal + búsqueda MCTS, en `models/chesslens_best.onnx`. Si falta el modelo, la opción aparece desactivada. Descárgalo de la release v2.0.0 en GitHub o entrénalo (ver abajo).
+- **Minimax (respaldo)**: motor simple en Python, sin dependencias.
+
+Por terminal: `--engine auto | stockfish | rl | rl:"ruta.onnx" | minimax | uci:"<comando>"`. Cualquier motor se puede exponer por UCI:
 
 ```powershell
-.\.venv\Scripts\python.exe -m chess_overlay.engines.uci_server --engine minimax
+.\.venv\Scripts\python.exe -m chess_overlay.engines.uci_server --engine rl
 ```
+
+## Entrenar el agente RL
+
+Necesita una GPU NVIDIA y Stockfish en `engines_bin/`:
+
+```powershell
+.\.venv\Scripts\pip.exe install -r requirements-rl.txt --index-url https://download.pytorch.org/whl/cu130 --extra-index-url https://pypi.org/simple
+# 1. Destilación: posiciones etiquetadas por Stockfish
+.\.venv\Scripts\python.exe -m chess_overlay.rl.datagen --positions 1000000 --workers 14
+# 2. Generación 0: la red aprende a imitar a Stockfish
+.\.venv\Scripts\python.exe -m chess_overlay.rl.train --data rl_data/distill --name gen0
+# 3. Medir su Elo contra Stockfish limitado
+.\.venv\Scripts\python.exe -m chess_overlay.rl.evaluate --model models/chesslens_gen0.onnx --label gen0
+# 4. Aprendizaje por refuerzo: self-play y reentrenar desde la generación anterior
+.\.venv\Scripts\python.exe -m chess_overlay.rl.selfplay --ckpt models/ckpt/gen0.pt --games 2000 --out rl_data/sp1
+.\.venv\Scripts\python.exe -m chess_overlay.rl.train --data rl_data/distill rl_data/sp1 --init models/ckpt/gen0.pt --name gen1 --epochs 3
+# 5. Página con la curva de Elo para la demo
+.\.venv\Scripts\python.exe -m chess_overlay.rl.progress
+```
+
+Copia el mejor modelo como `models/chesslens_best.onnx` para que lo use la app.
 
 ## Pruebas
 

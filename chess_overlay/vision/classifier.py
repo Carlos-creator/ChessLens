@@ -71,6 +71,22 @@ def normalize_cell(cell: np.ndarray) -> tuple[np.ndarray, float]:
     return out.reshape(-1), float(fg.mean())
 
 
+def _is_marker(vec: np.ndarray) -> bool:
+    """Puntito o círculo de "jugada posible" (Lichess, Chess.com): una sola mancha redonda,
+    pequeña y de un solo tono. Una pieza tiene contorno y relleno de tonos distintos."""
+    fg = (vec != 128.0).reshape(PATCH, PATCH).astype(np.uint8)
+    frac = fg.mean()
+    if frac == 0 or frac > 0.2:
+        return False
+    n, lab, st, _ = cv2.connectedComponentsWithStats(fg)
+    if n != 2:
+        return False
+    cnts, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    _, r = cv2.minEnclosingCircle(cnts[0])
+    roundness = fg.sum() / (np.pi * r * r + 1e-6)
+    return roundness > 0.8 and float(vec[vec != 128.0].std()) < 30
+
+
 def _is_light(sq: chess.Square) -> bool:
     return (chess.square_file(sq) + chess.square_rank(sq)) % 2 == 1
 
@@ -109,7 +125,19 @@ class ClassifiedBoard:
 class TemplateClassifier:
     def __init__(self, templates: np.ndarray, template_labels: list[str], empty_fg: float,
                  bg_light: np.ndarray | None = None, bg_dark: np.ndarray | None = None):
-        self.templates = templates.astype(np.float32)
+        templates = templates.astype(np.float32)
+        # Descarta plantillas incoherentes: si al calibrar ya se había movido una pieza
+        # (Lichess, partida empezada), esa casilla dice "peón" pero está vacía, o al revés.
+        fgs = (templates != 128.0).mean(axis=1)
+        keep = [i for i, lab in enumerate(template_labels)
+                if (lab == EMPTY and fgs[i] <= 0.12) or (lab != EMPTY and fgs[i] >= 0.08)]
+        self.dropped = len(template_labels) - len(keep)
+        if keep and self.dropped:
+            templates = templates[keep]
+            template_labels = [template_labels[i] for i in keep]
+            empties = [float(fgs[i]) for i in keep if template_labels[keep.index(i)] == EMPTY]
+            empty_fg = float(np.percentile(empties, 95)) if empties else 0.02
+        self.templates = templates
         self.template_labels = template_labels
         self.empty_fg = empty_fg
         self.bg_light = bg_light
@@ -117,7 +145,7 @@ class TemplateClassifier:
         # Fracción de "pieza" de la pieza más pequeña (el peón). Los puntitos de jugadas
         # posibles y los marcadores son mucho más chicos: por debajo de la mitad, vacía.
         piece_fg = [float((t != 128.0).mean()) for t, lab in zip(self.templates, template_labels) if lab != EMPTY]
-        self.min_piece_fg = min(piece_fg) if piece_fg else 0.1
+        self.min_piece_fg = min(piece_fg) if piece_fg else 0.2
 
     # --- calibración -----------------------------------------------------------
     @classmethod
@@ -180,9 +208,9 @@ class TemplateClassifier:
         # Distancia media absoluta a cada plantilla (64 x N).
         d = np.abs(X[:, None, :] - self.templates[None, :, :]).mean(axis=2)
         tl = np.array(self.template_labels)
-        empty_limit = max(self.empty_fg * 1.5, 0.45 * self.min_piece_fg, 0.01)
+        empty_limit = max(self.empty_fg * 1.5, 0.45 * self.min_piece_fg, 0.06)
         for i, sq in enumerate(squares):
-            if fgs[i] <= empty_limit:
+            if fgs[i] <= empty_limit or _is_marker(vecs[i]):
                 labels[sq] = EMPTY
                 continue
             order = np.argsort(d[i])

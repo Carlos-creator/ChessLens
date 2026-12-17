@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Sequence
 
@@ -10,10 +12,18 @@ import chess.engine
 
 from .base import Analysis, Engine, Line
 
+# En Windows, sin esto cada motor abre su propia ventana negra de consola cuando la app
+# corre sin terminal (pythonw / acceso directo).
+NO_WINDOW: dict = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+
+
+def popen_uci(command) -> chess.engine.SimpleEngine:
+    return chess.engine.SimpleEngine.popen_uci(command, **NO_WINDOW)
+
 
 class UciEngine(Engine):
     def __init__(self, command: str | Sequence[str], options: dict | None = None, name: str | None = None):
-        self._engine = chess.engine.SimpleEngine.popen_uci(command)
+        self._engine = popen_uci(command)
         if options:
             self._engine.configure(options)
         self.name = name or self._engine.id.get("name", "uci")

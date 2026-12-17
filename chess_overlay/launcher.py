@@ -134,14 +134,14 @@ class ReportThread(QThread):
 class Launcher(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Overlay de ajedrez")
+        self.setWindowTitle("ChessLens")
         self.settings = self._load_settings()
         self.worker: Worker | None = None
         self.overlay: OverlayWindow | None = None
         self.selector: RegionSelector | None = None
 
         lay = QVBoxLayout(self)
-        title = QLabel("♞  Overlay de ajedrez con IA")
+        title = QLabel("ChessLens · overlay de ajedrez con IA")
         title.setFont(QFont("Segoe UI", 14, QFont.Bold))
         lay.addWidget(title)
 
@@ -180,8 +180,22 @@ class Launcher(QWidget):
         row = QHBoxLayout()
         row.addWidget(QLabel("Motor:"))
         self.engine_box = QComboBox()
-        for label, spec in (("Stockfish (auto)", "auto"), ("Minimax (respaldo)", "minimax")):
+        for label, spec in (("Stockfish (auto)", "auto"), ("Agente RL (propio)", "rl"), ("Minimax (respaldo)", "minimax")):
             self.engine_box.addItem(label, spec)
+        try:
+            from .rl.agent import default_model
+            has_rl = default_model() is not None
+        except Exception:  # onnxruntime no instalado
+            has_rl = False
+        if not has_rl:
+            item = self.engine_box.model().item(1)
+            item.setEnabled(False)
+            item.setToolTip("Falta el modelo: copia chesslens_best.onnx en la carpeta models/")
+        idx = self.engine_box.findData(self.settings.get("engine", "auto"))
+        if idx >= 0 and self.engine_box.model().item(idx).isEnabled():
+            self.engine_box.setCurrentIndex(idx)
+        self.engine_box.currentIndexChanged.connect(
+            lambda _i: (self.settings.__setitem__("engine", self.engine_box.currentData()), self._save_settings()))
         row.addWidget(self.engine_box)
         row.addWidget(QLabel("ms/jugada:"))
         self.movetime = QSpinBox()
@@ -190,6 +204,15 @@ class Launcher(QWidget):
         self.movetime.setValue(self.settings.get("movetime", 300))
         row.addWidget(self.movetime)
         l3.addLayout(row)
+        row_f = QHBoxLayout()
+        row_f.addWidget(QLabel("Fuerza:"))
+        for name, ms, tip in (("Rápido", 300, "0,3 s por jugada"), ("Normal", 1000, "1 s por jugada"),
+                              ("Máximo", 3000, "3 s por jugada: nivel de Stockfish 8 de Lichess")):
+            b = QPushButton(name)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _c=False, ms=ms: (self.movetime.setValue(ms), self._save_settings()))
+            row_f.addWidget(b)
+        l3.addLayout(row_f)
         self.chk_arrow = QCheckBox("Flecha sugerida")
         self.chk_arrow.setChecked(True)
         self.chk_badge = QCheckBox("Clasificación en vivo")
@@ -214,6 +237,10 @@ class Launcher(QWidget):
         row3.addWidget(self.btn_flip)
         row3.addWidget(self.btn_reset)
         l3.addLayout(row3)
+        self.btn_join = QPushButton("⏯ Unirme a partida en curso")
+        self.btn_join.setToolTip("Para empezar a ayudar a mitad de partida: lee la posición actual y sigue desde ahí")
+        self.btn_join.clicked.connect(self.join_game)
+        l3.addWidget(self.btn_join)
         self.btn_report = QPushButton("📋 Análisis post-partida (profesor)")
         self.btn_report.clicked.connect(self.request_report)
         l3.addWidget(self.btn_report)
@@ -238,6 +265,16 @@ class Launcher(QWidget):
         row4.addWidget(self.btn_folder)
         row4.addWidget(btn_reload)
         l4.addLayout(row4)
+        row5 = QHBoxLayout()
+        btn_import = QPushButton("📥 Importar partida…")
+        btn_import.setToolTip("Pega un PGN, un FEN o un enlace de Lichess")
+        btn_import.clicked.connect(self.import_game)
+        btn_famous = QPushButton("⭐ Partidas célebres…")
+        btn_famous.setToolTip("Morphy, Anderssen, Fischer, Kasparov, Carlsen…")
+        btn_famous.clicked.connect(self.import_famous)
+        row5.addWidget(btn_import)
+        row5.addWidget(btn_famous)
+        l4.addLayout(row5)
         lay.addWidget(g4)
 
         self.status = QLabel("")
@@ -296,7 +333,7 @@ class Launcher(QWidget):
     def _on_region(self, x, y, w, h):
         self.settings["region"] = [x, y, w, h]
         self._save_settings()
-        self.status.setText("Región guardada. Pon la posición inicial y pulsa Calibrar.")
+        self.status.setText("Región guardada. Pulsa Calibrar (la primera vez, con la posición inicial; a mitad de partida solo reubica el tablero).")
         self.show()
         self._refresh()
 
@@ -308,10 +345,40 @@ class Launcher(QWidget):
             QMessageBox.warning(self, "Calibración", f"No pude calibrar: {exc}")
             return
         g = calib.geometry
+        if calib.reused:
+            self.status.setText(f"Tablero reubicado ({g.size}px) usando las piezas ya aprendidas: puedes "
+                                "seguir la partida con ⏯ Unirme a partida en curso.")
+            self._save_settings()
+            self._refresh()
+            return
         self.status.setText(f"Calibrado: tablero de {g.size}px, {'negras' if g.flipped else 'blancas'} abajo. "
                             "Revisa que la cuadrícula roja calce con las casillas.")
+        dropped = getattr(calib.classifier, "dropped", 0)
+        if dropped:
+            self.status.setText(self.status.text() + f"\nOjo: {dropped} casillas no estaban como en la posición "
+                                "inicial (¿ya se había movido una pieza?). Las ignoré; si lee mal, calibra antes "
+                                "de la primera jugada.")
         self._save_settings()
         self._refresh()
+
+    def join_game(self):
+        import chess
+        box = QMessageBox(self)
+        box.setWindowTitle("Unirme a partida en curso")
+        box.setText("¿A quién le toca mover ahora en el tablero?")
+        b_auto = box.addButton("Detectar solo", QMessageBox.AcceptRole)
+        b_white = box.addButton("Blancas", QMessageBox.AcceptRole)
+        b_black = box.addButton("Negras", QMessageBox.AcceptRole)
+        box.addButton("Cancelar", QMessageBox.RejectRole)
+        box.exec()
+        pick = box.clickedButton()
+        if pick not in (b_auto, b_white, b_black):
+            return
+        turn = None if pick is b_auto else (chess.WHITE if pick is b_white else chess.BLACK)
+        if self.worker is None:
+            self.toggle_run()
+        if self.worker is not None:
+            self.worker.request_join(turn)
 
     def toggle_run(self):
         if self.worker:
@@ -370,19 +437,58 @@ class Launcher(QWidget):
         g = self._selected_game()
         if g is None:
             return
-        if g.has_report:
+        if g.has_report and 'id="lista-jugadas"' in g.report_path.read_text(encoding="utf-8", errors="ignore"):
             self._on_report(str(g.report_path))
-            return
+            return  # (los análisis de versiones anteriores se regeneran con el formato nuevo)
         if self.report_thread and self.report_thread.isRunning():
             self.status.setText("Ya se está generando un análisis, espera un momento…")
             return
         self.status.setText(f"Generando análisis de {g.game_id}…")
-        self.report_thread = ReportThread(g, self.engine_box.currentData(), self.movetime.value())
+        self.report_thread = ReportThread(g, "auto", self.movetime.value())  # el profesor usa Stockfish
         self.report_thread.progress.connect(self.status.setText)
         self.report_thread.done.connect(self._on_report)
         self.report_thread.failed.connect(lambda m: QMessageBox.information(self, "Análisis", m))
         self.report_thread.finished.connect(self.load_history)
         self.report_thread.start()
+
+    def _add_and_analyse(self, games) -> None:
+        from .importer import save_imported
+        saved = [save_imported(g) for g in games]
+        self.load_history()
+        for i in range(self.games_list.count()):
+            it = self.games_list.item(i)
+            g = it.data(Qt.UserRole)
+            if g is not None and g.game_id == saved[-1].game_id:
+                self.games_list.setCurrentRow(i)
+        n = len(saved)
+        self.status.setText(f"{n} partida{'s' if n > 1 else ''} importada{'s' if n > 1 else ''} al historial.")
+        if saved[-1].moves:
+            self.open_selected()  # genera el análisis del profesor de la última
+
+    def import_game(self):
+        from PySide6.QtWidgets import QInputDialog
+        from .importer import ImportErrorMsg, parse_games
+        text, ok = QInputDialog.getMultiLineText(
+            self, "Importar partida",
+            "Pega un PGN (una o varias partidas), un FEN, o un enlace o código de partida de Lichess.\n"
+            "Desde Chess.com: en la partida usa Compartir → PGN y pega el texto.", "")
+        if not ok or not text.strip():
+            return
+        try:
+            games = parse_games(text)
+        except ImportErrorMsg as exc:
+            QMessageBox.warning(self, "Importar partida", str(exc))
+            return
+        self._add_and_analyse(games)
+
+    def import_famous(self):
+        from PySide6.QtWidgets import QInputDialog
+        from .famous import FAMOUS
+        names = [f"{f.title} — {f.white} vs {f.black} ({f.date[:4]})" for f in FAMOUS]
+        pick, ok = QInputDialog.getItem(self, "Partidas célebres", "Elige una partida para analizarla:",
+                                        names, 0, False)
+        if ok and pick:
+            self._add_and_analyse([FAMOUS[names.index(pick)].game()])
 
     def open_selected_folder(self):
         g = self._selected_game()
@@ -421,10 +527,17 @@ def run_launcher() -> int:
     setup_logging()
     app = QApplication.instance() or QApplication(sys.argv)
     app.setFont(QFont("Segoe UI", 10))
+    icon = pathlib.Path(__file__).resolve().parents[1] / "assets" / "chesslens.ico"
+    if icon.exists():
+        from PySide6.QtGui import QIcon
+        app.setWindowIcon(QIcon(str(icon)))
+    if sys.platform == "win32":  # ícono propio en la barra de tareas (no el de Python)
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ChessLens.Overlay")
     CALIB_DIR.mkdir(parents=True, exist_ok=True)
     lock = QLockFile(str(CALIB_DIR / "app.lock"))
     if not lock.tryLock(200):
-        QMessageBox.information(None, "Overlay de ajedrez",
+        QMessageBox.information(None, "ChessLens",
                                 "La app ya está abierta. Búscala en la barra de tareas.")
         return 0
     app._lock = lock  # una sola ventana de la app a la vez
@@ -436,3 +549,4 @@ def run_launcher() -> int:
 
 if __name__ == "__main__":
     sys.exit(run_launcher())
+

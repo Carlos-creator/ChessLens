@@ -9,3 +9,5 @@ partidas/
 *.log
 *.lock
 *.tmp
+models/
+rl_data/
