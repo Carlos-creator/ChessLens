@@ -10,7 +10,7 @@ Hay versión para **PC (Windows)** y para **Android**. El diseño está en [ARCH
 
 ## Instalar en Windows (recomendado)
 
-Descarga **`ChessLens-3.2.3-Setup.exe`** desde [Releases](https://github.com/Carlos-creator/ChessLens/releases) y ábrelo. Trae todo incluido (Stockfish, el agente RL y Python), así que no hay que instalar nada más. Crea un acceso directo en el Escritorio.
+Descarga **`ChessLens-3.2.4-Setup.exe`** desde [Releases](https://github.com/Carlos-creator/ChessLens/releases) y ábrelo. Trae todo incluido (Stockfish, el agente RL y Python), así que no hay que instalar nada más. Crea un acceso directo en el Escritorio.
 
 Al abrir ChessLens por primera vez:
 
@@ -45,7 +45,7 @@ También puedes copiar `stockfish*.exe` en `engines_bin\`.
 Haz doble clic en **`Overlay Ajedrez.bat`**. Se abre una ventana con los pasos:
 
 1. **🔍 Detectar tablero automáticamente**: con la posición inicial a la vista, encuentra y calibra el tablero solo. Si no lo encuentra, usa **Seleccionar región…** y **Calibrar** a mano.
-2. **▶ Iniciar / ■ Detener**: overlay en vivo. Puedes elegir el motor, la fuerza, mostrar u ocultar la flecha y la clasificación, la **flecha del rival** (naranja) y si el overlay debe salir en OBS o Zoom. Con **📌 Fijar encima**, la ventana de ChessLens queda siempre sobre el navegador, aunque hagas clic en el tablero para mover.
+2. **▶ Iniciar / ■ Detener**: overlay en vivo. Puedes elegir el motor, la fuerza, mostrar u ocultar la flecha y la clasificación, la **flecha del rival** (naranja) y si el overlay debe salir en OBS o Zoom. Con **📌 Fijar encima**, la ventana de ChessLens queda siempre sobre el navegador, aunque hagas clic en el tablero para mover; si la ventana tapa el tablero, se corre sola a un lado.
 3. **Velocidad**: la jugada del rival se detecta en ~0,1 s. El motor piensa aparte y se corta apenas cambia la posición; en el turno del rival hace un análisis corto y guarda el tiempo completo para tu turno. Se mide con `python -m tools.bench_latency`.
 4. **Análisis post-partida**: abre el reporte del profesor en el navegador. Al terminar una partida se abre solo.
 5. **Partidas pasadas**: cada partida se guarda jugada a jugada en `partidas\<fecha_hora>\` con un id que nunca se repite. Elige una de la lista y pulsa **Ver análisis**: si ya existe lo abre, y si no lo genera.

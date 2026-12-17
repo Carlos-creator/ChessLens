@@ -358,6 +358,32 @@ class Launcher(QWidget):
             self.settings["pinned"] = bool(on)
             self._save_settings()
 
+    def _on_board(self, geo) -> bool:
+        """¿La ventana tapa el tablero? Un borde de menos de un cuarto de casilla no molesta."""
+        board = QRect(int(geo.x), int(geo.y), int(geo.size), int(geo.size))
+        hit = self.frameGeometry().intersected(board)
+        return min(hit.width(), hit.height()) > geo.size / 32
+
+    def _move_off_board(self, geo):
+        """Si la ventana (sobre todo fijada encima) tapa el tablero, la captura lee la ventana en vez de
+        las piezas y el tablero "se pierde". La movemos al lado libre más amplio de la pantalla."""
+        if geo is None or not self._on_board(geo):
+            return
+        fg = self.frameGeometry()
+        screen = (QGuiApplication.screenAt(QPoint(int(geo.x + geo.size / 2), int(geo.y + geo.size / 2)))
+                  or QGuiApplication.primaryScreen()).availableGeometry()
+        right = screen.right() - (geo.x + geo.size)
+        left = geo.x - screen.left()
+        x = int(geo.x + geo.size + 8) if right >= left else int(geo.x - fg.width() - 8)
+        x = max(screen.left(), min(x, screen.right() - fg.width()))
+        y = max(screen.top(), min(fg.y(), screen.bottom() - fg.height()))
+        self.move(x, y)
+        if self._on_board(geo):
+            log.info("La ventana tapa el tablero y no cabe al lado")
+            self.status.setText("⚠ La ventana de ChessLens tapa el tablero: muévela o desmarca 📌 Fijar encima.")
+        else:
+            log.info("Ventana movida para no tapar el tablero")
+
     def _calibrated(self) -> bool:
         return (CALIB_DIR / "calib.json").exists() and (CALIB_DIR / "templates.npz").exists()
 
@@ -402,6 +428,7 @@ class Launcher(QWidget):
         self.settings["region"] = [g.x - m, g.y - m, g.size + 2 * m, g.size + 2 * m]
         self._save_settings()
         self._refresh()
+        self._move_off_board(g)
 
     def auto_detect(self):
         """Detección y calibración en un solo paso (sin marcar la región).
@@ -496,6 +523,7 @@ class Launcher(QWidget):
         self.overlay.on_hint = self.worker.add_hint
         self.worker.report_failed.connect(lambda msg: QMessageBox.information(self, "Análisis post-partida", msg))
         self._apply_toggles()
+        self._move_off_board(calib.geometry)
         self.overlay.show()
         self.worker.start()
         log.info("Overlay iniciado: motor=%s movetime=%s geo=%s", self.engine_box.currentData(),
