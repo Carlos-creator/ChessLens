@@ -1,0 +1,61 @@
+package com.chesslens.app
+
+import com.chesslens.core.Board
+import com.chesslens.review.MoveReview
+import com.chesslens.vision.BoardGeometry
+import com.chesslens.vision.TemplateClassifier
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Guarda calibración e historial de partidas en la carpeta privada de la app. */
+class Store(private val dir: File) {
+    private val calibFile = File(dir, "calibracion.bin")
+    val gamesDir = File(dir, "partidas").apply { mkdirs() }
+
+    fun saveCalibration(geo: BoardGeometry, clf: TemplateClassifier) {
+        DataOutputStream(calibFile.outputStream().buffered()).use { o ->
+            o.writeInt(2); o.writeInt(geo.x); o.writeInt(geo.y); o.writeInt(geo.size); o.writeBoolean(geo.flipped)
+            o.writeFloat(clf.emptyFg)
+            for (bg in listOf(clf.bgLight, clf.bgDark)) for (i in 0..2) o.writeFloat(bg?.get(i) ?: -1f)
+            o.writeInt(clf.templates.size)
+            for ((t, l) in clf.templates.zip(clf.labels)) {
+                o.writeChar(l.code); o.writeInt(t.size); for (v in t) o.writeFloat(v)
+            }
+        }
+    }
+
+    fun loadCalibration(): Pair<BoardGeometry, TemplateClassifier>? {
+        if (!calibFile.exists()) return null
+        return runCatching {
+            DataInputStream(calibFile.inputStream().buffered()).use { i ->
+                check(i.readInt() == 2)
+                val geo = BoardGeometry(i.readInt(), i.readInt(), i.readInt(), i.readBoolean())
+                val ef = i.readFloat()
+                val bgs = List(2) { FloatArray(3) { i.readFloat() } }
+                val n = i.readInt()
+                val ts = ArrayList<FloatArray>(); val ls = ArrayList<Char>()
+                repeat(n) { ls.add(i.readChar()); val sz = i.readInt(); ts.add(FloatArray(sz) { i.readFloat() }) }
+                geo to TemplateClassifier(ts, ls, ef, bgs[0].takeIf { it[0] >= 0 }, bgs[1].takeIf { it[0] >= 0 })
+            }
+        }.getOrNull()
+    }
+
+    fun newGameId(): String {
+        val base = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
+        var id = base; var k = 2
+        while (File(gamesDir, "$id.pgn").exists()) id = "$base-${k++}"
+        return id
+    }
+
+    fun saveGame(id: String, board: Board, reviews: List<MoveReview>) {
+        File(gamesDir, "$id.pgn").writeText(board.pgn(mapOf("Event" to "ChessLens", "Date" to id.take(10).replace('-', '.'),
+            "White" to "Blancas", "Black" to "Negras")))
+        File(gamesDir, "$id.html").writeText(Report.html(id, board, reviews))
+    }
+
+    fun games(): List<File> = gamesDir.listFiles { f -> f.name.endsWith(".html") }?.sortedByDescending { it.name } ?: emptyList()
+}
