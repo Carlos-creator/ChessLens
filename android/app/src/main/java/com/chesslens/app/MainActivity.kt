@@ -90,14 +90,44 @@ class MainActivity : Activity() {
     }
 
     private fun launch() {
-        if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "Activa \"Mostrar sobre otras apps\" para ChessLens y vuelve.", Toast.LENGTH_LONG).show()
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-            return
-        }
+        if (!Settings.canDrawOverlays(this)) { explainOverlayPermission(); return }
         if (CaptureService.running) { Toast.makeText(this, "El overlay ya está activo.", Toast.LENGTH_SHORT).show(); return }
         val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         @Suppress("DEPRECATION") startActivityForResult(mpm.createScreenCaptureIntent(), reqCapture)
+    }
+
+    /**
+     * Android 13+ bloquea "Mostrar sobre otras apps" para apps instaladas desde un APK
+     * ("configuración restringida"). Se explica cómo desbloquearlo, con botones directos.
+     */
+    private fun explainOverlayPermission() {
+        val restricted = Build.VERSION.SDK_INT >= 33
+        val steps = if (restricted) """
+            ChessLens necesita «Mostrar sobre otras apps» para dibujar la flecha encima del tablero.
+
+            Como la instalaste desde un APK, Android puede bloquear ese permiso. Para desbloquearlo:
+
+            1. Pulsa «Ajustes de la app».
+            2. Toca el menú ⋮ (arriba a la derecha) y elige «Permitir configuración restringida». Confirma con tu huella o PIN.
+            3. Vuelve aquí y pulsa «Dar permiso». Activa ChessLens en la lista.
+
+            Si no ves la opción del paso 2, intenta primero «Dar permiso» una vez y luego repite el paso 1.
+        """.trimIndent() else """
+            ChessLens necesita «Mostrar sobre otras apps» para dibujar la flecha encima del tablero.
+
+            Pulsa «Dar permiso», activa ChessLens y vuelve.
+        """.trimIndent()
+        val b = android.app.AlertDialog.Builder(this)
+            .setTitle("Falta un permiso")
+            .setMessage(steps)
+            .setPositiveButton("Dar permiso") { _, _ ->
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            }
+            .setNegativeButton("Cancelar", null)
+        if (restricted) b.setNeutralButton("Ajustes de la app") { _, _ ->
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }
+        b.show()
     }
 
     @Deprecated("API clásica, suficiente aquí")
