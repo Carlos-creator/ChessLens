@@ -28,6 +28,9 @@ from .pipeline import FrameResult, Pipeline
 from .review.coach import fmt_score
 
 WDA_EXCLUDEFROMCAPTURE = 0x11
+# Encima de todo. En Linux (X11/XWayland) además sin gestor de ventanas: si no, KWin pone por encima
+# el navegador a pantalla completa en cuanto se le da clic.
+ON_TOP = Qt.WindowStaysOnTopHint | (Qt.X11BypassWindowManagerHint if sys.platform.startswith("linux") else Qt.Widget)
 log = logging.getLogger("chess_overlay")
 PANEL_H = 104
 BAR_W = 14
@@ -91,10 +94,9 @@ class Worker(QThread):
         self._want_relocate = True
 
     def _relocate(self, pipe, why: str) -> bool:
-        import mss
         from .calibration import relocate_live
-        with mss.mss() as s:
-            mons = s.monitors[1:]
+        from .capture import monitors
+        mons = monitors()
         g = pipe.geometry
         # primero la pantalla donde estaba el tablero
         mons.sort(key=lambda m: not (m["left"] <= g.x < m["left"] + m["width"] and m["top"] <= g.y < m["top"] + m["height"]))
@@ -256,8 +258,7 @@ class Worker(QThread):
 
 class OverlayWindow(QWidget):
     def __init__(self, geo: BoardGeometry, exclude_from_capture: bool = True):
-        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
-                         | Qt.WindowTransparentForInput)
+        super().__init__(None, Qt.FramelessWindowHint | ON_TOP | Qt.Tool | Qt.WindowTransparentForInput)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.geo = geo
@@ -482,7 +483,7 @@ class HintButton(QWidget):
     """Botón flotante 🔍 Pista junto al tablero (la capa del tablero no recibe clics)."""
 
     def __init__(self, overlay: "OverlayWindow"):
-        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        super().__init__(None, Qt.FramelessWindowHint | ON_TOP | Qt.Tool)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.overlay = overlay
         lay = QVBoxLayout(self)
@@ -555,11 +556,14 @@ class ControlPanel(QWidget):
     def on_report(self, path: str):
         import webbrowser
         self.overlay.set_status(f"Reporte listo: {path}")
-        webbrowser.open(f"file:///{path}")
+        from pathlib import Path
+        webbrowser.open(Path(path).as_uri())
 
 
 def run_app(engine_spec: str = "auto", movetime_ms: int = 300, interval_ms: int = 50,
             exclude_from_capture: bool = True) -> int:
+    from .capture import prefer_xwayland
+    prefer_xwayland()
     app = QApplication.instance() or QApplication(sys.argv)
     calib = Calibration.load()
     overlay = OverlayWindow(calib.geometry, exclude_from_capture)

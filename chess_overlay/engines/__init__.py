@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import shlex
+import sys
 
 from .base import Analysis, Engine, Line, expected_points
 
@@ -22,8 +23,9 @@ def make_engine(spec: str = "auto", threads: int = 4, hash_mb: int = 256) -> Eng
         if path:
             return UciEngine(path, {"Threads": threads, "Hash": hash_mb}, name="Stockfish")
         if spec == "stockfish":
+            install = "winget install stockfish" if sys.platform == "win32" else "sudo apt install stockfish"
             raise FileNotFoundError(
-                "No encontré Stockfish. Instálalo (winget install stockfish) o copia el .exe en ./engines_bin/"
+                f"No encontré Stockfish. Instálalo ({install}) o copia el ejecutable en ./engines_bin/"
             )
         return MinimaxEngine()
     if spec == "minimax":

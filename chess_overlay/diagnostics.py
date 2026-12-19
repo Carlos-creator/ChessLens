@@ -23,20 +23,17 @@ def save_diagnostic(reason: str, monitors: list[dict] | None = None, geometry=No
     _last = now
     try:
         import cv2
-        import mss
-        import numpy as np
+        from . import capture
         DIAG_DIR.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        with mss.mss() as s:
-            mons = monitors or s.monitors[1:]
-            for i, m in enumerate(mons):
-                img = np.array(s.grab(m))[:, :, :3]
-                if geometry is not None:
-                    x, y = geometry.x - m["left"], geometry.y - m["top"]
-                    cv2.rectangle(img, (x, y), (x + geometry.size, y + geometry.size), (0, 0, 255), 3)
-                if img.shape[1] > 1600:
-                    img = cv2.resize(img, None, fx=0.5, fy=0.5)
-                cv2.imwrite(str(DIAG_DIR / f"{stamp}-pantalla{i + 1}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        for i, m in enumerate(monitors or capture.monitors()):
+            img = capture.grab(m)
+            if geometry is not None:
+                x, y = geometry.x - m["left"], geometry.y - m["top"]
+                cv2.rectangle(img, (x, y), (x + geometry.size, y + geometry.size), (0, 0, 255), 3)
+            if img.shape[1] > 1600:
+                img = cv2.resize(img, None, fx=0.5, fy=0.5)
+            cv2.imwrite(str(DIAG_DIR / f"{stamp}-pantalla{i + 1}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 85])
         (DIAG_DIR / f"{stamp}.txt").write_text(f"{reason}\ntablero (rojo): {geometry}\n", encoding="utf-8")
         logf = DATA_DIR / "calibration" / "overlay.log"
         if logf.exists():
