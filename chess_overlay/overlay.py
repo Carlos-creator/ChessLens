@@ -91,10 +91,9 @@ class Worker(QThread):
         self._want_relocate = True
 
     def _relocate(self, pipe, why: str) -> bool:
-        import mss
         from .calibration import relocate_live
-        with mss.mss() as s:
-            mons = s.monitors[1:]
+        from .capture import monitors
+        mons = monitors()
         g = pipe.geometry
         # primero la pantalla donde estaba el tablero
         mons.sort(key=lambda m: not (m["left"] <= g.x < m["left"] + m["width"] and m["top"] <= g.y < m["top"] + m["height"]))
@@ -555,11 +554,14 @@ class ControlPanel(QWidget):
     def on_report(self, path: str):
         import webbrowser
         self.overlay.set_status(f"Reporte listo: {path}")
-        webbrowser.open(f"file:///{path}")
+        from pathlib import Path
+        webbrowser.open(Path(path).as_uri())
 
 
 def run_app(engine_spec: str = "auto", movetime_ms: int = 300, interval_ms: int = 50,
             exclude_from_capture: bool = True) -> int:
+    from .capture import prefer_xwayland
+    prefer_xwayland()
     app = QApplication.instance() or QApplication(sys.argv)
     calib = Calibration.load()
     overlay = OverlayWindow(calib.geometry, exclude_from_capture)

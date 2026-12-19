@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ChessLens
+Comment=Overlay de ajedrez: mejor jugada y análisis sobre el tablero en pantalla
+Exec=@DEST@/ChessLens
+Icon=chesslens
+Terminal=false
+Categories=Game;BoardGame;
+StartupWMClass=ChessLens

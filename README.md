@@ -6,7 +6,7 @@ Captura la pantalla, reconoce el tablero de **cualquier plataforma** (Lichess, C
 - la **clasificación en vivo** de la última jugada (Brillante, Genial, Mejor, Excelente, Buena, **Engañosa**, Libro, Forzada, Imprecisión, Error, Omisión, Error grave),
 - el **comentario del profesor** y, al final, un **análisis post-partida** en HTML con un PGN anotado.
 
-Hay versión para **PC (Windows)** y para **Android**. El diseño está en [ARCHITECTURE.md](ARCHITECTURE.md).
+Hay versión para **PC (Windows y Linux)** y para **Android**. El diseño está en [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Instalar en Windows (recomendado)
 
@@ -25,6 +25,27 @@ Si en plena partida la ventana se mueve o se tapa, ChessLens vuelve a encontrar 
 
 Tus partidas y la calibración se guardan en `%LOCALAPPDATA%\ChessLens`.
 
+## Instalar en Linux
+
+Descarga **`ChessLens-3.3.0-linux-x86_64.tar.gz`** desde [Releases](https://github.com/Carlos-creator/ChessLens/releases), descomprímelo y ejecuta el instalador (no pide sudo):
+
+```bash
+tar -xzf ChessLens-3.3.0-linux-x86_64.tar.gz
+./ChessLens/install.sh
+```
+
+Queda en `~/.local/opt/ChessLens`, con acceso en el menú y el comando `chesslens`. Trae Stockfish y el agente RL. Para desinstalar: `~/.local/opt/ChessLens/install.sh --uninstall`.
+
+**Wayland (KDE, GNOME…):** la pantalla se captura con el portal del escritorio y PipeWire. La primera vez sale el diálogo para compartir pantalla: elige **tu monitor** (no "salida virtual" ni "región"). El permiso se recuerda; para volver a elegir, borra `portal_token.txt` de la carpeta de datos. Necesita GStreamer:
+
+```bash
+sudo apt install gstreamer1.0-tools gstreamer1.0-pipewire
+```
+
+Las ventanas se abren por XWayland para que el overlay quede encima y deje pasar los clics. En X11 se usa mss, como en Windows. Por ahora está probado con una sola pantalla y escala 100 %.
+
+Tus partidas y la calibración se guardan en `~/.local/share/ChessLens`.
+
 ## Instalación desde el código (Windows, Python 3.12)
 
 ```powershell
@@ -39,6 +60,8 @@ winget install stockfish
 ```
 
 También puedes copiar `stockfish*.exe` en `engines_bin\`.
+
+En Linux es igual, con `python3 -m venv .venv`, `.venv/bin/pip install -r requirements.txt` y `sudo apt install stockfish` (o el binario oficial de Linux en `engines_bin/`). Se abre con `.venv/bin/python -m chess_overlay`.
 
 ## Uso con botones (recomendado)
 
@@ -148,6 +171,17 @@ Stockfish es software libre bajo licencia GPLv3. El APK incluye el binario ofici
 ```
 
 Necesita Inno Setup 6 (`winget install JRSoftware.InnoSetup`). El instalador queda en `build\installer\`.
+
+## Crear el paquete de Linux
+
+Con `engines_bin/stockfish` (el binario oficial de Linux) y `models/chesslens_best.onnx`:
+
+```bash
+.venv/bin/pip install pyinstaller
+./packaging/build_linux.sh
+```
+
+El paquete queda en `build/ChessLens-<versión>-linux-x86_64.tar.gz`.
 
 ## Pruebas
 

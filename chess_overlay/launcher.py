@@ -12,19 +12,17 @@ from .paths import APP_DIR
 
 import json
 import logging
-import os
-import pathlib
 import sys
-import webbrowser
 
-import mss
 import numpy as np
-from PySide6.QtCore import QPoint, QRect, Qt, QThread, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPen, QPixmap
+from PySide6.QtCore import QPoint, QRect, Qt, QThread, QUrl, Signal
+from PySide6.QtGui import (QColor, QDesktopServices, QFont, QGuiApplication, QImage, QPainter, QPen,
+                           QPixmap)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QGroupBox, QHBoxLayout, QLabel,
                                QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox,
                                QVBoxLayout, QWidget)
 
+from . import capture
 from .calibration import CALIB_DIR, Calibration, auto_detect, calibrate_area
 from .overlay import OverlayWindow, Worker
 from . import history
@@ -35,12 +33,16 @@ log = logging.getLogger("chess_overlay")
 
 
 def _monitors() -> list[dict]:
-    with mss.mss() as s:
-        return s.monitors[1:]
+    return capture.monitors()
+
+
+def _open_path(path) -> None:
+    """Abre una carpeta o archivo con la app predeterminada (Explorador, Dolphin, navegador…)."""
+    QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
 
 def _screen_for(mon: dict):
-    """QScreen que corresponde a un monitor de mss (coordenadas físicas)."""
+    """QScreen que corresponde a un monitor de la captura (coordenadas físicas)."""
     for scr in QGuiApplication.screens():
         g, dpr = scr.geometry(), scr.devicePixelRatio()
         if round(g.x() * dpr) == mon["left"] and round(g.y() * dpr) == mon["top"]:
@@ -56,8 +58,7 @@ class RegionSelector(QWidget):
     def __init__(self, mon: dict):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.mon = mon
-        with mss.mss() as s:
-            shot = np.asarray(s.grab(mon))[:, :, :3].copy()
+        shot = capture.grab(mon)
         h, w = shot.shape[:2]
         rgb = np.ascontiguousarray(shot[:, :, ::-1])
         self.pix = QPixmap.fromImage(QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888).copy())
@@ -627,8 +628,7 @@ class Launcher(QWidget):
             QMessageBox.information(self, "Diagnóstico", "Aún no hay diagnósticos. Se guardan solos cuando se pierde el tablero.")
             return
         QMessageBox.information(self, "Diagnóstico", f"Listo: {z}\nEnvíalo para revisar qué pasó.")
-        import os
-        os.startfile(z.parent)
+        _open_path(z.parent)
 
     def import_famous(self):
         from PySide6.QtWidgets import QInputDialog
@@ -642,7 +642,7 @@ class Launcher(QWidget):
     def open_selected_folder(self):
         g = self._selected_game()
         if g is not None:
-            os.startfile(str(g.folder))
+            _open_path(g.folder)
 
     def _apply_toggles(self):
         if self.overlay:
@@ -667,10 +667,7 @@ class Launcher(QWidget):
     def _on_report(self, path: str):
         self.status.setText(f"Análisis listo: {path}")
         self.load_history()
-        try:
-            os.startfile(path)  # abre con el navegador predeterminado (Windows)
-        except (AttributeError, OSError):
-            webbrowser.open(pathlib.Path(path).as_uri())
+        _open_path(path)  # abre con el navegador predeterminado
 
     def closeEvent(self, e):
         self.stop()
@@ -681,6 +678,7 @@ def run_launcher() -> int:
     from PySide6.QtCore import QLockFile
     from .log import setup_logging
     setup_logging()
+    capture.prefer_xwayland()
     app = QApplication.instance() or QApplication(sys.argv)
     app.setFont(QFont("Segoe UI", 10))
     icon = APP_DIR / "assets" / "chesslens.ico"

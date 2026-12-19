@@ -1,8 +1,10 @@
 mss==10.2.0
-opencv-python==5.1.0.95
+opencv-python==5.1.0.95; sys_platform == "win32"
+opencv-python-headless==5.1.0.95; sys_platform != "win32"  # sin el Qt5 propio de OpenCV (choca con PySide6)
 numpy==2.5.5
 chess==2.0.0
 PySide6==6.12.1
 pillow==13.0.0
 pytest==9.2.0
 onnxruntime==1.32.0
+jeepney==0.9.0; sys_platform == "linux"  # captura en Wayland (portal ScreenCast)
