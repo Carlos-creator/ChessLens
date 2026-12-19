@@ -16,6 +16,7 @@ import numpy as np
 
 from .capture import ScreenCapture
 from .geometry import BoardGeometry
+from .tracker import start_position
 from .vision import TemplateClassifier, locate_board
 
 CALIB_DIR = DATA_DIR / "calibration"
@@ -98,6 +99,19 @@ def looks_like_start(crop: np.ndarray, tolerance: int = 1) -> bool:
     return wrong <= tolerance
 
 
+def _chess960_start(crop: np.ndarray) -> tuple[bool, chess.Board] | None:
+    """Si el tablero muestra una posición inicial de Chess960 (no la clásica), la lee con las piezas
+    ya conocidas: aprenderla como la inicial clásica enseñaría mal las piezas. (orientación, tablero)"""
+    known = known_pieces(crop)
+    if known is None:
+        return None
+    for flipped in (False, True):
+        start = start_position(known.classify(crop, flipped).placement_fen())
+        if start is not None:
+            return (flipped, start) if start.chess960 else None
+    return None
+
+
 def calibrate_from_image(screen: np.ndarray, offset: tuple[int, int] = (0, 0),
                          region: tuple[int, int, int] | None = None) -> tuple[Calibration, np.ndarray]:
     """`screen` es una captura con la posición inicial. Devuelve la calibración y una imagen
@@ -119,8 +133,15 @@ def calibrate_from_image(screen: np.ndarray, offset: tuple[int, int] = (0, 0),
             remember_pieces(known)
             return Calibration(geo, known, reused=True), crop.copy()
         log.warning("Partida avanzada y sin piezas conocidas: calibro igual con esta posición")
-    flipped = TemplateClassifier.detect_flipped(crop)
-    clf = TemplateClassifier.calibrate(crop, flipped)
+        start960 = None
+    else:
+        start960 = _chess960_start(crop)
+    if start960 is not None:  # cada pieza se aprende en su casilla real, no en la de la inicial clásica
+        flipped, reference = start960
+        log.info("Posición inicial de Chess960: %s", reference.board_fen())
+    else:
+        flipped, reference = TemplateClassifier.detect_flipped(crop), None
+    clf = TemplateClassifier.calibrate(crop, flipped, reference)
     geo = BoardGeometry(x + offset[0], y + offset[1], size, flipped)
 
     debug = crop.copy()

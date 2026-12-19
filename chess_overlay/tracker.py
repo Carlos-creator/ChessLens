@@ -14,6 +14,9 @@ Tolerancia a una casilla mal leída: si la lectura coincide con el resultado de 
 legal salvo en UNA casilla (p. ej. una dama leída como caballo por un resaltado o una
 flecha encima), se acepta esa jugada. Y una lectura que difiere del tablero actual en una
 sola casilla se trata como "sin cambios". Nunca se resincroniza a una posición ilegal.
+
+Chess960: una posición inicial de Fischer empieza una partida con chess960=True; así los
+enroques (el rey "captura" su torre en python-chess) se reconocen como jugadas legales.
 """
 from __future__ import annotations
 
@@ -38,11 +41,28 @@ def _dist(a: str, b: str) -> int:
     return sum(x != y for x, y in zip(a, b))
 
 
-def guess_board(placement: str, turn: chess.Color) -> chess.Board:
+CHESS960_STARTS = {chess.Board.from_chess960_pos(n).board_fen(): n for n in range(960)}
+
+
+def start_position(placement: str) -> chess.Board | None:
+    """Tablero inicial si `placement` es una posición inicial: la clásica o una de Chess960."""
+    if placement == chess.STARTING_BOARD_FEN:
+        return chess.Board()
+    n = CHESS960_STARTS.get(placement)
+    return chess.Board.from_chess960_pos(n) if n is not None else None
+
+
+def guess_board(placement: str, turn: chess.Color, chess960: bool = False) -> chess.Board:
     """Tablero 'mejor esfuerzo' cuando no podemos seguir la partida."""
-    b = chess.Board(None)
+    b = chess.Board(None, chess960=chess960)
     b.set_board_fen(placement)
     b.turn = turn
+    if chess960:  # se supone que rey y torres de la fila de atrás aún no se movieron
+        for color, rank in ((chess.WHITE, chess.BB_RANK_1), (chess.BLACK, chess.BB_RANK_8)):
+            if b.kings & b.occupied_co[color] & rank:
+                b.castling_rights |= b.rooks & b.occupied_co[color] & rank
+        b.castling_rights = b.clean_castling_rights()
+        return b
     rights = ""
     if b.piece_at(chess.E1) == chess.Piece(chess.KING, chess.WHITE):
         if b.piece_at(chess.H1) == chess.Piece(chess.ROOK, chess.WHITE):
@@ -87,7 +107,7 @@ class GameTracker:
         """Corrección manual: cambia de quién es el turno (pierde la historia)."""
         if self.board is None:
             return None
-        b = guess_board(self.board.board_fen(), not self.board.turn)
+        b = guess_board(self.board.board_fen(), not self.board.turn, self.board.chess960)
         self.board = b
         self.synced = False
         return b.copy()
@@ -136,13 +156,14 @@ class GameTracker:
             return TrackUpdate(self.board.copy(), None, False, False)
 
         # Una sola casilla distinta del tablero actual: lectura ruidosa, no una jugada.
-        if self.board is not None and placement != chess.STARTING_BOARD_FEN \
+        start = start_position(placement)
+        if self.board is not None and start is None \
                 and _dist(_cells(self.board.board_fen()), _cells(placement)) <= 1:
             self._pending = None
             return TrackUpdate(self.board.copy(), None, False, False)
 
-        if placement == chess.STARTING_BOARD_FEN:
-            self.board = chess.Board()
+        if start is not None:
+            self.board = start
             self.synced = True
             self._pending = None
             return TrackUpdate(self.board.copy(), None, True, True)
@@ -170,9 +191,10 @@ class GameTracker:
             turn = not self.board.turn
         else:
             turn = self.default_turn
-        guess = guess_board(placement, turn)
-        if not guess.is_valid() and guess_board(placement, not turn).is_valid():
-            guess = guess_board(placement, not turn)  # el que no mueve no puede estar en jaque
+        c960 = self.board is not None and self.board.chess960
+        guess = guess_board(placement, turn, c960)
+        if not guess.is_valid() and guess_board(placement, not turn, c960).is_valid():
+            guess = guess_board(placement, not turn, c960)  # el que no mueve no puede estar en jaque
         if not guess.is_valid() and self.board is not None:
             # Nunca cambiar una partida válida por una posición imposible (mala lectura persistente).
             return TrackUpdate(self.board.copy(), None, False, False, "Lectura dudosa, esperando…")

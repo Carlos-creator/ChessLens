@@ -22,7 +22,7 @@ from .review.classify import MoveReview, find_brilliant, terminal_analysis
 from .review.game_review import GameReview, LiveReviewer, review_game
 from .review.report import save_report
 from . import history
-from .tracker import GameTracker, TrackUpdate, guess_board
+from .tracker import GameTracker, TrackUpdate, guess_board, start_position
 from .vision import TemplateClassifier
 
 log = logging.getLogger("chess_overlay")
@@ -231,7 +231,7 @@ class Pipeline:
                 self._last_game = before  # guarda la partida anterior para el análisis
                 self.last_game_id = self.game_id
             self.game_id = None
-            if placement != chess.STARTING_BOARD_FEN:
+            if start_position(placement) is None:
                 upd = self._try_resume(placement, upd)
         if not upd.changed and not self._force:
             if upd.status:
@@ -298,9 +298,10 @@ class Pipeline:
             how = "por el resaltado" if last_mover is not None else "supuesto (usa Cambiar turno si está mal)"
         else:
             turn, how = join, "elegido por ti"
-        b = guess_board(placement, turn)
-        if not b.is_valid() and guess_board(placement, not turn).is_valid() and join == "auto":
-            b = guess_board(placement, not turn)
+        c960 = self.tracker.board is not None and self.tracker.board.chess960
+        b = guess_board(placement, turn, c960)
+        if not b.is_valid() and guess_board(placement, not turn, c960).is_valid() and join == "auto":
+            b = guess_board(placement, not turn, c960)
         self.tracker.board, self.tracker.synced, self.tracker._pending = b, True, None
         return TrackUpdate(b.copy(), None, True, True,
                            f"Unido a la partida en curso; turno de {'blancas' if b.turn else 'negras'} {how}")

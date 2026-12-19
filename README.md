@@ -21,6 +21,8 @@ Si en plena partida la ventana se mueve o se tapa, ChessLens vuelve a encontrar 
 
 **Modo asistente:** en vez de la flecha, pide pistas con el botón **🔍 Pista** junto al tablero. La 1.ª vez marca la pieza que conviene mover (iluminada o encuadrada, a tu gusto) y la 2.ª muestra la jugada completa. Tus jugadas se siguen clasificando en vivo, y el análisis post-partida dice cuántas pistas usaste. Está en PC y en Android.
 
+**Chess960:** reconoce la posición inicial de Fischer como partida nueva y sigue los enroques; el motor los sugiere y el análisis post-partida y el PGN quedan como Chess960. Para calibrar con una posición de 960 a la vista, ChessLens tiene que conocer ya las piezas de ese tablero (basta con haber calibrado una vez con una partida normal); si no, calibra primero con una partida normal.
+
 **Si se pierde el tablero:** ChessLens guarda solo una captura de diagnóstico. Con **📤 Diagnóstico** (PC) o **Compartir diagnóstico** (Android) la puedes enviar para revisar qué pasó. También puedes pulsar **🔍 Volver a ubicar el tablero**.
 
 Tus partidas y la calibración se guardan en `%LOCALAPPDATA%\ChessLens`.
