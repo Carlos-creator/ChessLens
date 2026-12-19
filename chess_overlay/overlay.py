@@ -28,6 +28,9 @@ from .pipeline import FrameResult, Pipeline
 from .review.coach import fmt_score
 
 WDA_EXCLUDEFROMCAPTURE = 0x11
+# Encima de todo. En Linux (X11/XWayland) además sin gestor de ventanas: si no, KWin pone por encima
+# el navegador a pantalla completa en cuanto se le da clic.
+ON_TOP = Qt.WindowStaysOnTopHint | (Qt.X11BypassWindowManagerHint if sys.platform.startswith("linux") else Qt.Widget)
 log = logging.getLogger("chess_overlay")
 PANEL_H = 104
 BAR_W = 14
@@ -255,8 +258,7 @@ class Worker(QThread):
 
 class OverlayWindow(QWidget):
     def __init__(self, geo: BoardGeometry, exclude_from_capture: bool = True):
-        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
-                         | Qt.WindowTransparentForInput)
+        super().__init__(None, Qt.FramelessWindowHint | ON_TOP | Qt.Tool | Qt.WindowTransparentForInput)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.geo = geo
@@ -481,7 +483,7 @@ class HintButton(QWidget):
     """Botón flotante 🔍 Pista junto al tablero (la capa del tablero no recibe clics)."""
 
     def __init__(self, overlay: "OverlayWindow"):
-        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        super().__init__(None, Qt.FramelessWindowHint | ON_TOP | Qt.Tool)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.overlay = overlay
         lay = QVBoxLayout(self)
